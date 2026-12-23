@@ -1,2 +1,119 @@
-# pii-vault
-Offline pseudonymisation tool for .docx, .pdf and .txt documents
+PII Vault does not catch every piece of personal data. It looks for common patterns and bundled name lists, so unusual names, nicknames, photos, handwriting, scanned pages without a text layer, text inside images, unusual identifier formats, and personal details written in ordinary prose can be missed. Always read the review list and the exported document before you share it or give it to an AI assistant.
+
+# PII Vault
+
+PII Vault is an offline pseudonymisation tool for `.docx`, `.pdf`, and `.txt` documents. It replaces personal data with consistent placeholders such as `[[PERSON_1]]` so you can share a document or give it to an AI assistant. The default mode can restore the original values afterwards from a local mapping file. A permanent-mask mode uses the same markers but cannot be undone.
+
+All processing stays on your machine. The tool makes no network calls, uses no cloud APIs, and sends no telemetry. Name lists and detection rules ship with the package and work offline after install.
+
+## What it tries to detect
+
+- Names, including common Singapore and international name patterns
+- Email addresses
+- Phone numbers, including Singapore `+65` and 8-digit numbers
+- NRIC/FIN values that match the official format and checksum
+- Street addresses, unit numbers, and Singapore postal codes
+- Dates of birth when they are labelled
+- Bank account numbers when they are labelled
+- Other structured identifiers such as payment card numbers, IBANs, and labelled passport numbers
+
+It also looks in places personal data often hides:
+
+- Word headers, footers, comments, footnotes, endnotes, tracked changes, hyperlinks, and document metadata
+- Word reviewer identities in attributes such as `w:author` and `w:initials`, and in `word/people.xml`
+- PDF page text, metadata, annotations, annotation authors, and form field values
+- Embedded `.txt`, `.docx`, and `.pdf` attachments or Word objects, which are scanned and pseudonymised with the same placeholders
+
+## Hidden identities and embedded files
+
+Reviewer names stored only as XML attributes are shown in the review step and replaced with the same placeholders used in the document body. Restore puts those identities back.
+
+Embedded files are handled as follows:
+
+- If the embedded file is `.txt`, `.docx`, or `.pdf`, PII Vault scans it, shows detections in review, and writes a pseudonymised copy into the export.
+- If the embedded file cannot be processed safely, such as a `.bin` OLE object or another unknown attachment, it is removed from the exported document. The scan and export warnings name the removed file.
+- In reversible mode, removed files are stored inside the encrypted mapping file so restore can put them back.
+- In permanent-mask mode, removed files cannot be restored.
+
+## Two export modes
+
+Reversible pseudonymisation is the default. It writes an encrypted mapping file so you can restore the originals later.
+
+Permanent-mask mode uses markers such as `[[MASK_PERSON_1]]`, so the same original value becomes the same marker throughout the document, but it writes no mapping file. Nothing stored locally can restore the originals. The tool warns you before export that this mode cannot be undone. Restore refuses a permanently masked document with that explanation. A masked `.txt` file ends with the marker `[[PIIVAULT_PERMANENT_MASK]]` so restore can recognise it.
+
+- Command line: add `--permanent` to `export` or `pseudonymise`.
+- Local UI: tick **Permanent mask (cannot be undone)** and confirm the warning.
+
+After every export, PII Vault rescans the exported document. If any accepted original value is still present, it warns how many accepted values remain. The warning does not repeat those values.
+
+## Mapping and review files
+
+New mapping files and CLI review files are encrypted with a passphrase you choose. Encryption uses AES-256-GCM and scrypt. The passphrase is not stored in the mapping file, the review file, the document, or the logs.
+
+- Command line: you are prompted for the passphrase. For scripts and tests, set `PII_VAULT_PASSPHRASE`.
+- Local UI: enter the passphrase on the export and restore forms.
+- Restore of a new mapping file needs the same passphrase. A wrong passphrase fails and does not write a restored document.
+- Older plaintext mapping or review files can still be opened, but the tool warns that they are unprotected.
+
+## Limits and unhandled cases
+
+Check these before you rely on an export:
+
+- Detection is heuristic. False positives and missed items are both possible. Use the review step.
+- Images, scanned PDFs, thumbnails, and handwriting are not read. There is no OCR.
+- Embedded files that are not `.txt`, `.docx`, or `.pdf` are removed from the export rather than rewritten.
+- Password-protected PDFs are rejected.
+- Unusual name orders, initials-only names, and names missing from the bundled lists may be missed unless they appear as document identities or you add them in review.
+- Unlabelled dates, unlabelled account numbers, and free-text descriptions of a person can be missed.
+- Word replacement keeps paragraphs, tables, headers, and comments, but text that was split across styled runs is written back into the first run of that paragraph.
+- Some PDFs cannot be rewritten in place. In that case PII Vault writes a simplified text PDF and says so. Visual layout may change.
+- The mapping file contains the original personal data. Anyone with that file and the passphrase can reverse the placeholders.
+
+## Install on Windows
+
+1. Install [Python 3.10 or later](https://www.python.org/downloads/) and tick **Add python.exe to PATH**.
+2. Open this folder in Command Prompt or PowerShell.
+3. Double-click `start.bat`, or run:
+
+```bat
+py -3 -m venv .venv
+.venv\Scripts\activate
+python -m pip install -e .
+python -m pii_vault serve
+```
+
+The local page opens at [http://127.0.0.1:8765/](http://127.0.0.1:8765/). It listens only on this computer.
+
+## Command line
+
+```bat
+pii-vault scan letter.docx
+pii-vault export letter.docx --review letter.docx.review.json
+pii-vault export letter.docx --review letter.docx.review.json --permanent
+pii-vault restore letter.pseudonymised.docx --map letter.pii-map.json
+```
+
+`scan` writes an encrypted review file and prints the detections. Use the local UI to accept or reject items, or pass `--reject` and `--add` on export. `--yes` accepts every detection without review and is meant for tests, not for documents you will share.
+
+## Review, export, restore
+
+1. Scan the document.
+2. Accept or reject each detection. Add anything the scan missed.
+3. Export. The default reversible mode asks for a passphrase and writes a pseudonymised document plus an encrypted `.pii-map.json` mapping file. Permanent-mask mode writes only the masked document.
+4. Share only the exported document.
+5. To restore a reversible export, use the pseudonymised document, the mapping file, and the same passphrase. A permanently masked export cannot be restored.
+
+Keep the mapping file and passphrase local. Do not send them to an AI assistant or attach them to the shared document.
+
+## Tests
+
+```bat
+python -m pip install -e ".[dev]"
+pytest -q
+```
+
+Tests use synthetic documents only. They supply the passphrase through `PII_VAULT_PASSPHRASE`.
+
+## Licence and data
+
+This repository is private. Do not commit real personal data. Sample files under `samples/` are synthetic.

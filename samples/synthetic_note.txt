@@ -1,0 +1,9 @@
+Synthetic intake note
+Name: Tan Wei Ming
+NRIC: S1234567D
+Email: wei.ming.tan@example.com
+Phone: +65 9123 4567
+Date of birth: 12/03/1988
+Address: Blk 123 Example Street #04-56 Singapore 018956
+Bank account: 123-456789-001
+Please contact Siti Aisyah binti Rahman at siti.aisyah@example.com or 8765 4321.
