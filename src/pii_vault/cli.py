@@ -1,0 +1,164 @@
+"""Command-line interface for PII Vault."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+from pii_vault.engine import add_missed_item, export_file, restore_file, scan_file
+from pii_vault.review import load_review, save_review
+from pii_vault.server import serve
+
+
+def _default_review_path(source: Path) -> Path:
+    return source.with_suffix(source.suffix + ".review.json")
+
+
+def _default_output_path(source: Path) -> Path:
+    return source.with_name(f"{source.stem}.pseudonymised{source.suffix}")
+
+
+def _default_map_path(source: Path) -> Path:
+    return source.with_name(f"{source.stem}.pii-map.json")
+
+
+def _default_restore_path(source: Path) -> Path:
+    stem = source.stem.replace(".pseudonymised", "")
+    return source.with_name(f"{stem}.restored{source.suffix}")
+
+
+def cmd_scan(args: argparse.Namespace) -> int:
+    source = Path(args.source)
+    session = scan_file(source)
+    review_path = Path(args.out) if args.out else _default_review_path(source)
+    save_review(session, review_path)
+    print(f"Found {len(session.detections)} unique item(s). Review file: {review_path}")
+    for warning in session.warnings:
+        print(f"Warning: {warning}")
+    for item in session.detections:
+        flag = "accept" if item.accepted else "reject"
+        print(f"  [{flag}] {item.type:12} {item.value}  ({item.count}×, {', '.join(item.locations)})")
+    print("Edit the review file to set accepted to false, or add missed items, then run export.")
+    return 0
+
+
+def cmd_export(args: argparse.Namespace) -> int:
+    source = Path(args.source)
+    if args.review:
+        session = load_review(args.review)
+    else:
+        session = scan_file(source)
+        if not args.yes:
+            print("No review file given. Re-run with --review after checking detections, or pass --yes to accept all.")
+            return 2
+    for value in args.add or []:
+        add_missed_item(session, value, args.add_type)
+    for value in args.reject or []:
+        for item in session.detections:
+            if item.value == value:
+                item.accepted = False
+    destination = Path(args.out) if args.out else _default_output_path(source)
+    mapping_path = Path(args.map) if args.map else _default_map_path(source)
+    mapping = export_file(source, destination, mapping_path, session)
+    print(f"Wrote {destination}")
+    print(f"Wrote mapping file {mapping_path} ({len(mapping.entries)} entries). Keep this file local.")
+    for warning in session.warnings:
+        print(f"Warning: {warning}")
+    return 0
+
+
+def cmd_restore(args: argparse.Namespace) -> int:
+    source = Path(args.source)
+    destination = Path(args.out) if args.out else _default_restore_path(source)
+    restore_file(source, destination, args.map)
+    print(f"Wrote {destination}")
+    return 0
+
+
+def cmd_pseudonymise(args: argparse.Namespace) -> int:
+    source = Path(args.source)
+    session = scan_file(source)
+    if args.review:
+        session = load_review(args.review)
+    elif not args.yes:
+        review_path = _default_review_path(source)
+        save_review(session, review_path)
+        print(f"Review required before export. Open {review_path} or run: pii-vault serve")
+        print("To accept every detection without review, pass --yes.")
+        return 2
+    destination = Path(args.out) if args.out else _default_output_path(source)
+    mapping_path = Path(args.map) if args.map else _default_map_path(source)
+    mapping = export_file(source, destination, mapping_path, session)
+    print(f"Wrote {destination}")
+    print(f"Wrote mapping file {mapping_path} ({len(mapping.entries)} entries). Keep this file local.")
+    return 0
+
+
+def cmd_serve(args: argparse.Namespace) -> int:
+    serve(host=args.host, port=args.port, open_browser=not args.no_browser)
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="pii-vault",
+        description="Offline pseudonymisation for .docx, .pdf, and .txt documents.",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    scan = sub.add_parser("scan", help="Detect personal data and write a review file.")
+    scan.add_argument("source")
+    scan.add_argument("-o", "--out", help="Review JSON path")
+    scan.set_defaults(func=cmd_scan)
+
+    export = sub.add_parser("export", help="Apply accepted detections and write a mapping file.")
+    export.add_argument("source")
+    export.add_argument("--review", help="Review JSON from scan")
+    export.add_argument("-o", "--out", help="Pseudonymised output path")
+    export.add_argument("--map", help="Mapping file path")
+    export.add_argument("--yes", action="store_true", help="Accept all detections without a review file")
+    export.add_argument("--add", action="append", help="Add a missed value")
+    export.add_argument("--add-type", default="CUSTOM")
+    export.add_argument("--reject", action="append", help="Reject a detected value")
+    export.set_defaults(func=cmd_export)
+
+    restore = sub.add_parser("restore", help="Restore original values from a local mapping file.")
+    restore.add_argument("source")
+    restore.add_argument("--map", required=True, help="Mapping file created at export")
+    restore.add_argument("-o", "--out", help="Restored output path")
+    restore.set_defaults(func=cmd_restore)
+
+    pseudo = sub.add_parser("pseudonymise", help="Scan and export. Requires --review or --yes.")
+    pseudo.add_argument("source")
+    pseudo.add_argument("--review")
+    pseudo.add_argument("-o", "--out")
+    pseudo.add_argument("--map")
+    pseudo.add_argument("--yes", action="store_true")
+    pseudo.set_defaults(func=cmd_pseudonymise)
+
+    serve_cmd = sub.add_parser("serve", help="Open the local review interface on 127.0.0.1.")
+    serve_cmd.add_argument("--host", default="127.0.0.1")
+    serve_cmd.add_argument("--port", type=int, default=8765)
+    serve_cmd.add_argument("--no-browser", action="store_true")
+    serve_cmd.set_defaults(func=cmd_serve)
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if getattr(args, "host", "127.0.0.1") not in {"127.0.0.1", "localhost"}:
+        print("The local interface binds only to 127.0.0.1 or localhost.", file=sys.stderr)
+        return 2
+    try:
+        return args.func(args)
+    except Exception as exc:  # noqa: BLE001 - CLI surface
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

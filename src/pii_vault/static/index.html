@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect width='16' height='16' rx='3' fill='%231f4d3a'/></svg>">
+  <title>PII Vault</title>
+  <style>
+    :root {
+      --bg: #f4f1ea;
+      --ink: #1d2430;
+      --muted: #5c6570;
+      --card: #fffdf8;
+      --line: #d9d1c3;
+      --accent: #1f4d3a;
+      --accent-2: #c45c26;
+      --warn: #7a4b12;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: "Segoe UI", Calibri, sans-serif;
+      background: var(--bg);
+      color: var(--ink);
+    }
+    header, main { max-width: 980px; margin: 0 auto; padding: 24px; }
+    header h1 { margin: 0 0 8px; font-size: 28px; }
+    header p { margin: 0; color: var(--muted); line-height: 1.45; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      padding: 20px;
+      margin: 16px 0;
+    }
+    label { display: block; font-weight: 600; margin-bottom: 8px; }
+    input[type=file], input[type=text], select {
+      width: 100%;
+      padding: 8px;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: white;
+    }
+    button {
+      background: var(--accent);
+      color: white;
+      border: 0;
+      border-radius: 8px;
+      padding: 10px 14px;
+      cursor: pointer;
+      font-weight: 600;
+    }
+    button.secondary { background: #3d4a5c; }
+    button.warn { background: var(--accent-2); }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    table { width: 100%; border-collapse: collapse; font-size: 14px; }
+    th, td { border-bottom: 1px solid var(--line); padding: 8px; text-align: left; vertical-align: top; }
+    .muted { color: var(--muted); }
+    .warnbox { background: #fff4e5; color: var(--warn); padding: 10px 12px; border-radius: 8px; }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+    .hidden { display: none; }
+    .ok { color: var(--accent); font-weight: 600; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>PII Vault</h1>
+    <p>Pseudonymise personal data offline before you share a document or give it to an AI assistant. Restore the originals afterwards from a local mapping file. Nothing is uploaded.</p>
+  </header>
+  <main>
+    <section class="card">
+      <h2>1. Scan a document</h2>
+      <p class="muted">Supports .docx, .pdf, and .txt. Detection is incomplete. Check the review list and the exported file before sharing.</p>
+      <label for="source">Document</label>
+      <input id="source" type="file" accept=".docx,.pdf,.txt">
+      <div class="row">
+        <button id="scanBtn">Scan locally</button>
+      </div>
+      <p id="scanStatus" class="muted"></p>
+    </section>
+
+    <section id="reviewCard" class="card hidden">
+      <h2>2. Review detections</h2>
+      <div id="warnings"></div>
+      <table>
+        <thead>
+          <tr>
+            <th>Keep</th>
+            <th>Type</th>
+            <th>Value</th>
+            <th>Where</th>
+            <th>Context</th>
+          </tr>
+        </thead>
+        <tbody id="detectionBody"></tbody>
+      </table>
+      <h3>Add a missed item</h3>
+      <div class="row">
+        <input id="missedValue" type="text" placeholder="Exact text to replace">
+        <select id="missedType">
+          <option>CUSTOM</option>
+          <option>PERSON</option>
+          <option>EMAIL</option>
+          <option>PHONE</option>
+          <option>NRIC</option>
+          <option>ADDRESS</option>
+          <option>POSTAL</option>
+          <option>DOB</option>
+          <option>ACCOUNT</option>
+        </select>
+        <button id="addMissed" class="secondary" type="button">Add</button>
+      </div>
+      <div class="row">
+        <button id="exportBtn" class="warn">Export pseudonymised document</button>
+      </div>
+      <p id="exportStatus"></p>
+      <p id="downloadLinks"></p>
+    </section>
+
+    <section class="card">
+      <h2>Restore originals</h2>
+      <p class="muted">The mapping file contains the original personal data. Keep it on this machine.</p>
+      <label for="restoreDoc">Pseudonymised document</label>
+      <input id="restoreDoc" type="file" accept=".docx,.pdf,.txt">
+      <label for="restoreMap" style="margin-top:12px">Mapping file</label>
+      <input id="restoreMap" type="file" accept=".json">
+      <div class="row">
+        <button id="restoreBtn" class="secondary">Restore locally</button>
+      </div>
+      <p id="restoreStatus"></p>
+    </section>
+  </main>
+  <script>
+    let sessionId = null;
+    let detections = [];
+
+    const $ = (id) => document.getElementById(id);
+
+    function renderDetections() {
+      const body = $("detectionBody");
+      body.innerHTML = "";
+      detections.forEach((item, index) => {
+        const tr = document.createElement("tr");
+        tr.innerHTML = `
+          <td><input type="checkbox" data-index="${index}" ${item.accepted ? "checked" : ""}></td>
+          <td>${item.type}</td>
+          <td>${escapeHtml(item.value)}</td>
+          <td>${escapeHtml((item.locations || []).join(", "))}</td>
+          <td class="muted">${escapeHtml((item.contexts || [])[0] || "")}</td>
+        `;
+        body.appendChild(tr);
+      });
+      body.querySelectorAll("input[type=checkbox]").forEach((box) => {
+        box.addEventListener("change", () => {
+          detections[Number(box.dataset.index)].accepted = box.checked;
+        });
+      });
+    }
+
+    function escapeHtml(value) {
+      return String(value)
+        .replaceAll("&", "&amp;")
+        .replaceAll("<", "&lt;")
+        .replaceAll(">", "&gt;");
+    }
+
+    $("scanBtn").addEventListener("click", async () => {
+      const file = $("source").files[0];
+      if (!file) {
+        $("scanStatus").textContent = "Choose a file first.";
+        return;
+      }
+      $("scanStatus").textContent = "Scanning on this machine…";
+      try {
+      const form = new FormData();
+      form.append("file", file);
+      const response = await fetch("/api/scan", { method: "POST", body: form });
+      const data = await response.json();
+      if (!response.ok) {
+        $("scanStatus").textContent = data.error || "Scan failed.";
+        return;
+      }
+      sessionId = data.session_id;
+      detections = data.detections || [];
+      $("reviewCard").classList.remove("hidden");
+      $("warnings").innerHTML = (data.warnings || []).map((w) => `<p class="warnbox">${escapeHtml(w)}</p>`).join("");
+      $("scanStatus").textContent = `Found ${detections.length} unique item(s) in ${data.source_name}.`;
+      $("exportStatus").textContent = "";
+      $("downloadLinks").innerHTML = "";
+      renderDetections();
+      } catch (err) {
+        $("scanStatus").textContent = "Scan failed. " + err;
+      }
+    });
+
+    $("addMissed").addEventListener("click", () => {
+      const value = $("missedValue").value.trim();
+      if (!value) return;
+      detections.push({
+        id: "manual-" + Date.now(),
+        type: $("missedType").value,
+        value,
+        accepted: true,
+        locations: ["manual"],
+        contexts: ["Added during review"],
+        source: "manual",
+      });
+      $("missedValue").value = "";
+      renderDetections();
+    });
+
+    $("exportBtn").addEventListener("click", async () => {
+      if (!sessionId) return;
+      $("exportStatus").textContent = "Exporting…";
+      try {
+      const missed = detections.filter((item) => item.source === "manual").map((item) => ({
+        value: item.value,
+        type: item.type,
+      }));
+      const response = await fetch("/api/export", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ session_id: sessionId, detections, missed }),
+      });
+      const data = await response.json();
+      if (!response.ok) {
+        $("exportStatus").textContent = data.error || "Export failed.";
+        return;
+      }
+      const rejected = detections.filter((item) => !item.accepted).length;
+      const remain = rejected ? ` ${rejected} rejected item(s) remain in the exported document.` : "";
+      $("exportStatus").innerHTML = `<span class="ok">Export complete.</span> Keep the mapping file private. Check the exported document before sharing.${remain}`;
+      $("downloadLinks").innerHTML = `
+        <a href="/api/download?session=${sessionId}&kind=document">Download ${escapeHtml(data.document_name)}</a><br>
+        <a href="/api/download?session=${sessionId}&kind=mapping">Download ${escapeHtml(data.mapping_name)}</a>
+      `;
+      } catch (err) {
+        $("exportStatus").textContent = "Export failed. " + err;
+      }
+    });
+
+    $("restoreBtn").addEventListener("click", async () => {
+      const file = $("restoreDoc").files[0];
+      const mapping = $("restoreMap").files[0];
+      if (!file || !mapping) {
+        $("restoreStatus").textContent = "Choose both files.";
+        return;
+      }
+      $("restoreStatus").textContent = "Restoring…";
+      try {
+      const form = new FormData();
+      form.append("file", file);
+      form.append("mapping", mapping);
+      const response = await fetch("/api/restore", { method: "POST", body: form });
+      const data = await response.json();
+      if (!response.ok) {
+        $("restoreStatus").textContent = data.error || "Restore failed.";
+        return;
+      }
+      $("restoreStatus").innerHTML = `<a href="/api/download?session=${data.session_id}&kind=document">Download ${escapeHtml(data.document_name)}</a>`;
+      } catch (err) {
+        $("restoreStatus").textContent = "Restore failed. " + err;
+      }
+    });
+  </script>
+</body>
+</html>
