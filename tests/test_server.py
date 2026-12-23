@@ -60,6 +60,7 @@ def test_local_ui_scan_review_export_restore(samples_dir: Path):
                 "session_id": scan["session_id"],
                 "detections": detections,
                 "missed": [{"value": "Synthetic intake note", "type": "CUSTOM"}],
+                "passphrase": "synthetic-test-passphrase",
             }
         ).encode()
         conn.request("POST", "/api/export", body=payload, headers={"Content-Type": "application/json"})
@@ -78,6 +79,7 @@ def test_local_ui_scan_review_export_restore(samples_dir: Path):
             {
                 "file": ("note.pseudonymised.txt", document.encode("utf-8")),
                 "mapping": ("note.pii-map.json", mapping),
+                "passphrase": ("", b"synthetic-test-passphrase"),
             }
         )
         conn.request("POST", "/api/restore", body=restore_body, headers={"Content-Type": restore_type})

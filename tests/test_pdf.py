@@ -5,6 +5,8 @@ from pypdf import PdfReader
 from pii_vault.documents.pdf_io import load_pdf
 from pii_vault.engine import export_file, restore_file, scan_file
 
+from conftest import TEST_PASSPHRASE
+
 
 def test_pdf_scans_metadata_and_annotations(samples_dir: Path):
     source = samples_dir / "synthetic_letter.pdf"
@@ -17,7 +19,8 @@ def test_pdf_scans_metadata_and_annotations(samples_dir: Path):
     assert "annotation" in locations
     assert "form" in locations
     assert "wei.ming.tan@example.com" in combined
-    assert any("attachment" in warning.lower() for warning in bundle.warnings)
+    assert "attachment:notes.txt" in {chunk.location for chunk in bundle.chunks}
+    assert any("scan.bin" in warning for warning in bundle.warnings)
 
 
 def test_pdf_export_and_restore(samples_dir: Path, workdir: Path):
@@ -25,7 +28,7 @@ def test_pdf_export_and_restore(samples_dir: Path, workdir: Path):
     session = scan_file(source)
     output = workdir / "letter.pseudonymised.pdf"
     mapping_path = workdir / "letter.pii-map.json"
-    export_file(source, output, mapping_path, session)
+    export_file(source, output, mapping_path, session, TEST_PASSPHRASE)
 
     exported = load_pdf(output).combined_text()
     assert "Tan Wei Ming" not in exported
@@ -42,7 +45,7 @@ def test_pdf_export_and_restore(samples_dir: Path, workdir: Path):
     assert "[[EMAIL_" in field_value
 
     restored = workdir / "letter.restored.pdf"
-    restore_file(output, restored, mapping_path)
+    restore_file(output, restored, mapping_path, TEST_PASSPHRASE)
     restored_text = load_pdf(restored).combined_text()
     assert "Tan Wei Ming" in restored_text
     assert "S1234567D" in restored_text

@@ -5,6 +5,8 @@ from pathlib import Path
 
 import pytest
 
+TEST_PASSPHRASE = "synthetic-test-passphrase"
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "scripts"
 if str(SCRIPTS) not in sys.path:
@@ -25,3 +27,9 @@ def samples_dir(tmp_path_factory) -> Path:
 @pytest.fixture
 def workdir(tmp_path: Path) -> Path:
     return tmp_path
+
+
+@pytest.fixture(autouse=True)
+def passphrase_env(monkeypatch) -> str:
+    monkeypatch.setenv("PII_VAULT_PASSPHRASE", TEST_PASSPHRASE)
+    return TEST_PASSPHRASE

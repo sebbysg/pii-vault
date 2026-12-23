@@ -1,17 +1,26 @@
 """Local mapping files that reverse pseudonymisation.
 
-The mapping file contains original personal data. Keep it on this machine
-and do not share it with the pseudonymised document.
+The mapping file contains original personal data. New files are encrypted
+with a passphrase. Keep them on this machine and do not share them with
+the pseudonymised document.
 """
 
 from __future__ import annotations
 
+import base64
 import json
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable
 
+from pii_vault.crypto import (
+    PassphraseError,
+    decrypt_payload,
+    encrypt_payload,
+    is_encrypted_payload,
+    require_passphrase,
+)
 
 PLACEHOLDER_PREFIX = "[["
 PLACEHOLDER_SUFFIX = "]]"
@@ -25,12 +34,28 @@ class MappingEntry:
 
 
 @dataclass
+class RemovedPart:
+    kind: str
+    name: str
+    data_b64: str
+
+    @classmethod
+    def from_bytes(cls, kind: str, name: str, data: bytes) -> "RemovedPart":
+        return cls(kind=kind, name=name, data_b64=base64.b64encode(data).decode("ascii"))
+
+    def data(self) -> bytes:
+        return base64.b64decode(self.data_b64.encode("ascii"))
+
+
+@dataclass
 class MappingFile:
-    version: int = 1
+    version: int = 2
     created: str = ""
     source_name: str = ""
     source_sha256: str = ""
     entries: list[MappingEntry] = field(default_factory=list)
+    removed_parts: list[RemovedPart] = field(default_factory=list)
+    plaintext_warning: str = ""
 
     def to_dict(self) -> dict:
         return {
@@ -43,6 +68,7 @@ class MappingFile:
                 "Keep it local and do not share it with the pseudonymised document."
             ),
             "entries": [asdict(entry) for entry in self.entries],
+            "removed_parts": [asdict(part) for part in self.removed_parts],
         }
 
     def reverse_pairs(self) -> list[tuple[str, str]]:
@@ -87,14 +113,14 @@ def build_mapping(
     return mapping
 
 
-def save_mapping(mapping: MappingFile, path: str | Path) -> Path:
+def save_mapping(mapping: MappingFile, path: str | Path, passphrase: str) -> Path:
     target = Path(path)
-    target.write_text(json.dumps(mapping.to_dict(), indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    envelope = encrypt_payload(mapping.to_dict(), require_passphrase(passphrase))
+    target.write_text(json.dumps(envelope, indent=2) + "\n", encoding="utf-8")
     return target
 
 
-def load_mapping(path: str | Path) -> MappingFile:
-    data = json.loads(Path(path).read_text(encoding="utf-8"))
+def _mapping_from_dict(data: dict) -> MappingFile:
     entries = [
         MappingEntry(
             placeholder=item["placeholder"],
@@ -103,13 +129,31 @@ def load_mapping(path: str | Path) -> MappingFile:
         )
         for item in data.get("entries", [])
     ]
+    removed = [
+        RemovedPart(kind=item["kind"], name=item["name"], data_b64=item["data_b64"])
+        for item in data.get("removed_parts", [])
+    ]
     return MappingFile(
         version=int(data.get("version", 1)),
         created=data.get("created", ""),
         source_name=data.get("source_name", ""),
         source_sha256=data.get("source_sha256", ""),
         entries=entries,
+        removed_parts=removed,
     )
+
+
+def load_mapping(path: str | Path, passphrase: str | None = None) -> MappingFile:
+    raw = json.loads(Path(path).read_text(encoding="utf-8"))
+    if is_encrypted_payload(raw):
+        mapping = _mapping_from_dict(decrypt_payload(raw, passphrase))
+        return mapping
+    mapping = _mapping_from_dict(raw)
+    mapping.plaintext_warning = (
+        "This mapping file is older plaintext JSON and is not passphrase-protected. "
+        "Anyone who can read the file can recover the original values."
+    )
+    return mapping
 
 
 def apply_pairs(text: str, pairs: Iterable[tuple[str, str]]) -> str:
@@ -120,3 +164,8 @@ def apply_pairs(text: str, pairs: Iterable[tuple[str, str]]) -> str:
         if original:
             result = result.replace(original, replacement)
     return result
+
+
+def mapping_is_encrypted(path: str | Path) -> bool:
+    raw = json.loads(Path(path).read_text(encoding="utf-8"))
+    return is_encrypted_payload(raw)

@@ -46,7 +46,13 @@ def load_document(path: str | Path) -> DocumentBundle:
     raise ValueError(f"Unsupported file type: {suffix or '(none)'}. Use .txt, .docx, or .pdf.")
 
 
-def write_document(source: str | Path, destination: str | Path, pairs: list[tuple[str, str]]) -> list[str]:
+def write_document(
+    source: str | Path,
+    destination: str | Path,
+    pairs: list[tuple[str, str]],
+    removed_parts=None,
+    restoring: bool = False,
+) -> list[str]:
     target = Path(source)
     suffix = suffix_of(target)
     if suffix == ".txt":
@@ -56,13 +62,18 @@ def write_document(source: str | Path, destination: str | Path, pairs: list[tupl
     if suffix == ".docx":
         from pii_vault.documents.docx_io import write_docx
 
-        return write_docx(target, Path(destination), pairs)
+        return write_docx(target, Path(destination), pairs, removed_parts=removed_parts, restoring=restoring)
     if suffix == ".pdf":
         from pii_vault.documents.pdf_io import write_pdf
 
-        return write_pdf(target, Path(destination), pairs)
+        return write_pdf(target, Path(destination), pairs, removed_parts=removed_parts, restoring=restoring)
     raise ValueError(f"Unsupported file type: {suffix or '(none)'}.")
 
 
-def restore_document(source: str | Path, destination: str | Path, pairs: list[tuple[str, str]]) -> list[str]:
-    return write_document(source, destination, pairs)
+def restore_document(
+    source: str | Path,
+    destination: str | Path,
+    pairs: list[tuple[str, str]],
+    removed_parts=None,
+) -> list[str]:
+    return write_document(source, destination, pairs, removed_parts=removed_parts, restoring=True)

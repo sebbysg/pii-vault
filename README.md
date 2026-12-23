@@ -20,21 +20,42 @@ All processing stays on your machine. The tool makes no network calls, uses no c
 It also looks in places personal data often hides:
 
 - Word headers, footers, comments, footnotes, endnotes, tracked changes, hyperlinks, and document metadata
-- PDF page text, metadata, annotations, and form field values
+- Word reviewer identities in attributes such as `w:author` and `w:initials`, and in `word/people.xml`
+- PDF page text, metadata, annotations, annotation authors, and form field values
+- Embedded `.txt`, `.docx`, and `.pdf` attachments or Word objects, which are scanned and pseudonymised with the same placeholders
+
+## Hidden identities and embedded files
+
+Reviewer names stored only as XML attributes are shown in the review step and replaced with the same placeholders used in the document body. Restore puts those identities back.
+
+Embedded files are handled as follows:
+
+- If the embedded file is `.txt`, `.docx`, or `.pdf`, PII Vault scans it, shows detections in review, and writes a pseudonymised copy into the export.
+- If the embedded file cannot be processed safely, such as a `.bin` OLE object or another unknown attachment, it is removed from the exported document. The scan and export warnings name the removed file.
+- Removed files are stored inside the encrypted mapping file so restore can put them back.
+
+## Mapping and review files
+
+New mapping files and CLI review files are encrypted with a passphrase you choose. Encryption uses AES-256-GCM and scrypt. The passphrase is not stored in the mapping file, the review file, the document, or the logs.
+
+- Command line: you are prompted for the passphrase. For scripts and tests, set `PII_VAULT_PASSPHRASE`.
+- Local UI: enter the passphrase on the export and restore forms.
+- Restore of a new mapping file needs the same passphrase. A wrong passphrase fails and does not write a restored document.
+- Older plaintext mapping or review files can still be opened, but the tool warns that they are unprotected.
 
 ## Limits and unhandled cases
 
 Check these before you rely on an export:
 
 - Detection is heuristic. False positives and missed items are both possible. Use the review step.
-- Images, scanned PDFs, and handwriting are not read. There is no OCR.
-- Embedded Word objects and PDF attachments are not scanned. PDF attachments are copied through unchanged, and the scan warns you when they are present.
+- Images, scanned PDFs, thumbnails, and handwriting are not read. There is no OCR.
+- Embedded files that are not `.txt`, `.docx`, or `.pdf` are removed from the export rather than rewritten.
 - Password-protected PDFs are rejected.
-- Unusual name orders, initials-only names, and names missing from the bundled lists may be missed unless you add them in review.
+- Unusual name orders, initials-only names, and names missing from the bundled lists may be missed unless they appear as document identities or you add them in review.
 - Unlabelled dates, unlabelled account numbers, and free-text descriptions of a person can be missed.
 - Word replacement keeps paragraphs, tables, headers, and comments, but text that was split across styled runs is written back into the first run of that paragraph.
 - Some PDFs cannot be rewritten in place. In that case PII Vault writes a simplified text PDF and says so. Visual layout may change.
-- The mapping file contains the original personal data. Anyone with that file can reverse the placeholders.
+- The mapping file contains the original personal data. Anyone with that file and the passphrase can reverse the placeholders.
 
 ## Install on Windows
 
@@ -59,17 +80,17 @@ pii-vault export letter.docx --review letter.docx.review.json
 pii-vault restore letter.pseudonymised.docx --map letter.pii-map.json
 ```
 
-`scan` writes a review file. Set `"accepted": false` for a false positive, or add a missed value, then export. `--yes` accepts every detection without review and is meant for tests, not for documents you will share.
+`scan` writes an encrypted review file and prints the detections. Use the local UI to accept or reject items, or pass `--reject` and `--add` on export. `--yes` accepts every detection without review and is meant for tests, not for documents you will share.
 
 ## Review, export, restore
 
 1. Scan the document.
 2. Accept or reject each detection. Add anything the scan missed.
-3. Export. You get a pseudonymised document and a `.pii-map.json` mapping file.
+3. Export with a passphrase. You get a pseudonymised document and an encrypted `.pii-map.json` mapping file.
 4. Share only the pseudonymised document.
-5. To restore, use the pseudonymised document and the mapping file together.
+5. To restore, use the pseudonymised document, the mapping file, and the same passphrase.
 
-Keep the mapping file local. Do not send it to an AI assistant or attach it to the shared document.
+Keep the mapping file and passphrase local. Do not send them to an AI assistant or attach them to the shared document.
 
 ## Tests
 
@@ -78,7 +99,7 @@ python -m pip install -e ".[dev]"
 pytest -q
 ```
 
-Tests use synthetic documents only.
+Tests use synthetic documents only. They supply the passphrase through `PII_VAULT_PASSPHRASE`.
 
 ## Licence and data
 

@@ -8,8 +8,13 @@ from fpdf import FPDF
 from pypdf import PdfReader, PdfWriter
 from pypdf.generic import DecodedStreamObject, NameObject, TextStringObject
 
+from pii_vault.documents.attachments import (
+    can_process_attachment,
+    scan_attachment_bytes,
+    transform_attachment_bytes,
+)
 from pii_vault.documents.base import DocumentBundle, TextChunk
-from pii_vault.mapping import apply_pairs
+from pii_vault.mapping import RemovedPart, apply_pairs
 
 
 def _escape_pdf_literal(value: str) -> str:
@@ -37,6 +42,19 @@ def _annotation_text(annot) -> str:
     return "\n".join(parts)
 
 
+def _attachment_bytes(reader: PdfReader) -> list[tuple[str, bytes]]:
+    items: list[tuple[str, bytes]] = []
+    attachments = reader.attachments or {}
+    for name in attachments:
+        payload = attachments[name]
+        if isinstance(payload, list):
+            payload = payload[0] if payload else b""
+        if isinstance(payload, str):
+            payload = payload.encode("utf-8")
+        items.append((name, bytes(payload)))
+    return items
+
+
 def load_pdf(path: Path) -> DocumentBundle:
     reader = PdfReader(str(path))
     warnings: list[str] = []
@@ -55,6 +73,11 @@ def load_pdf(path: Path) -> DocumentBundle:
             annot_text = _annotation_text(annot)
             if annot_text.strip():
                 chunks.append(TextChunk(location=f"annotation:{index}:{annot_index}", text=annot_text))
+            obj = annot.get_object() if hasattr(annot, "get_object") else annot
+            subtype = str(obj.get("/Subtype") or "") if hasattr(obj, "get") else ""
+            author = obj.get("/T") if hasattr(obj, "get") else None
+            if author and subtype != "/Widget":
+                chunks.append(TextChunk(location="identity", text=str(author)))
     fields = reader.get_fields() or {}
     for name, field in fields.items():
         value = ""
@@ -65,10 +88,18 @@ def load_pdf(path: Path) -> DocumentBundle:
         label = f"{name} {value}".strip()
         if label:
             chunks.append(TextChunk(location=f"form:{name}", text=label))
-    if reader.attachments:
-        warnings.append(
-            "This PDF has embedded attachments. Attachment contents are not scanned or rewritten."
-        )
+    for name, data in _attachment_bytes(reader):
+        chunks.append(TextChunk(location=f"attachment-name:{name}", text=name))
+        if can_process_attachment(name):
+            texts, nested_warnings = scan_attachment_bytes(name, data)
+            for text in texts:
+                chunks.append(TextChunk(location=f"attachment:{name}", text=text))
+            warnings.extend(nested_warnings)
+        else:
+            warnings.append(
+                f"Embedded PDF attachment {name} cannot be scanned safely. "
+                "It will be removed from the exported document."
+            )
     if not extracted_any:
         warnings.append(
             "No extractable text was found. Scanned PDFs and image-only pages are not processed."
@@ -108,7 +139,10 @@ def _update_annotations(page, pairs: list[tuple[str, str]]) -> None:
         return
     for annot in annots:
         obj = annot.get_object()
-        for key in ("/Contents", "/T", "/TU", "/V"):
+        keys = ("/Contents", "/TU", "/V")
+        if str(obj.get("/Subtype") or "") != "/Widget":
+            keys = ("/Contents", "/T", "/TU", "/V")
+        for key in keys:
             if key in obj and obj[key] is not None:
                 original = str(obj[key])
                 updated = apply_pairs(original, pairs)
@@ -128,7 +162,43 @@ def _rewrite_text_pdf(bundle_texts: list[str], destination: Path) -> None:
     pdf.output(str(destination))
 
 
-def write_pdf(source: Path, destination: Path, pairs: list[tuple[str, str]]) -> list[str]:
+def _add_attachments(
+    writer: PdfWriter,
+    source_reader: PdfReader,
+    pairs: list[tuple[str, str]],
+    removed_parts: list[RemovedPart] | None,
+    restoring: bool,
+) -> list[str]:
+    warnings: list[str] = []
+    existing = {name for name, _ in _attachment_bytes(source_reader)}
+    for name, data in _attachment_bytes(source_reader):
+        out_name = apply_pairs(name, pairs)
+        if can_process_attachment(name):
+            processed = transform_attachment_bytes(name, data, pairs)
+            writer.add_attachment(out_name, processed)
+        elif restoring:
+            writer.add_attachment(name, data)
+        else:
+            if removed_parts is not None:
+                removed_parts.append(RemovedPart.from_bytes("pdf-attachment", name, data))
+            warnings.append(
+                f"Removed embedded PDF attachment {name} because it cannot be processed safely."
+            )
+    if restoring and removed_parts:
+        for part in removed_parts:
+            if part.kind == "pdf-attachment" and part.name not in existing:
+                writer.add_attachment(part.name, part.data())
+                warnings.append(f"Restored embedded PDF attachment {part.name}.")
+    return warnings
+
+
+def write_pdf(
+    source: Path,
+    destination: Path,
+    pairs: list[tuple[str, str]],
+    removed_parts: list[RemovedPart] | None = None,
+    restoring: bool = False,
+) -> list[str]:
     warnings: list[str] = []
     reader = PdfReader(str(source))
     if reader.is_encrypted:
@@ -144,7 +214,6 @@ def write_pdf(source: Path, destination: Path, pairs: list[tuple[str, str]]) -> 
         writer.add_metadata(new_meta)
 
     originals = [original for original, _ in pairs if original]
-    remaining_before_rewrite = False
 
     for page in writer.pages:
         _replace_page_content(page, pairs)
@@ -167,17 +236,16 @@ def write_pdf(source: Path, destination: Path, pairs: list[tuple[str, str]]) -> 
                     warnings.append("Some PDF form fields could not be updated in place.")
                     break
 
+    warnings.extend(_add_attachments(writer, reader, pairs, removed_parts, restoring))
+
     destination.parent.mkdir(parents=True, exist_ok=True)
     with destination.open("wb") as handle:
         writer.write(handle)
 
-    # If originals are still extractable, rewrite a text PDF so export is safe.
     check = PdfReader(str(destination))
     leftover = []
-    extracted_blocks = []
     for page in check.pages:
         text = page.extract_text() or ""
-        extracted_blocks.append(text)
         for original in originals:
             if original and original in text:
                 leftover.append(original)
@@ -193,10 +261,20 @@ def write_pdf(source: Path, destination: Path, pairs: list[tuple[str, str]]) -> 
         warnings.append(
             "PDF layout was simplified because in-place text replacement could not safely rewrite every occurrence."
         )
-        remaining_before_rewrite = True
-
-    if reader.attachments:
-        warnings.append(
-            "Embedded PDF attachments were copied unchanged and were not scanned."
+        # Re-attach files after a layout rewrite, which otherwise drops them.
+        rewritten_reader = PdfReader(str(destination))
+        rewritten_writer = PdfWriter()
+        rewritten_writer.append(rewritten_reader)
+        warnings.extend(
+            _add_attachments(
+                rewritten_writer,
+                reader,
+                pairs,
+                None if not restoring else removed_parts,
+                restoring,
+            )
         )
+        with destination.open("wb") as handle:
+            rewritten_writer.write(handle)
+
     return warnings

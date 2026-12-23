@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import argparse
-import json
 import sys
 from pathlib import Path
 
 from pii_vault.engine import add_missed_item, export_file, restore_file, scan_file
+from pii_vault.passphrase import resolve_passphrase
 from pii_vault.review import load_review, save_review
 from pii_vault.server import serve
 
@@ -33,21 +33,26 @@ def cmd_scan(args: argparse.Namespace) -> int:
     source = Path(args.source)
     session = scan_file(source)
     review_path = Path(args.out) if args.out else _default_review_path(source)
-    save_review(session, review_path)
+    passphrase = resolve_passphrase(required=True, prompt="Passphrase for the review file: ", confirm=True)
+    save_review(session, review_path, passphrase or "")
     print(f"Found {len(session.detections)} unique item(s). Review file: {review_path}")
+    print("The review file is encrypted. Keep the passphrase; it is not stored in the file.")
     for warning in session.warnings:
         print(f"Warning: {warning}")
     for item in session.detections:
         flag = "accept" if item.accepted else "reject"
         print(f"  [{flag}] {item.type:12} {item.value}  ({item.count}×, {', '.join(item.locations)})")
-    print("Edit the review file to set accepted to false, or add missed items, then run export.")
+    print("Use the local UI to accept or reject items, or export with --reject / --add.")
     return 0
 
 
 def cmd_export(args: argparse.Namespace) -> int:
     source = Path(args.source)
+    passphrase = resolve_passphrase(required=True, prompt="Passphrase for the mapping file: ", confirm=True)
     if args.review:
-        session = load_review(args.review)
+        session = load_review(args.review, passphrase)
+        if session.plaintext_warning:
+            print(f"Warning: {session.plaintext_warning}")
     else:
         session = scan_file(source)
         if not args.yes:
@@ -61,9 +66,9 @@ def cmd_export(args: argparse.Namespace) -> int:
                 item.accepted = False
     destination = Path(args.out) if args.out else _default_output_path(source)
     mapping_path = Path(args.map) if args.map else _default_map_path(source)
-    mapping = export_file(source, destination, mapping_path, session)
+    mapping = export_file(source, destination, mapping_path, session, passphrase or "")
     print(f"Wrote {destination}")
-    print(f"Wrote mapping file {mapping_path} ({len(mapping.entries)} entries). Keep this file local.")
+    print(f"Wrote encrypted mapping file {mapping_path} ({len(mapping.entries)} entries). Keep this file local.")
     for warning in session.warnings:
         print(f"Warning: {warning}")
     return 0
@@ -72,27 +77,41 @@ def cmd_export(args: argparse.Namespace) -> int:
 def cmd_restore(args: argparse.Namespace) -> int:
     source = Path(args.source)
     destination = Path(args.out) if args.out else _default_restore_path(source)
-    restore_file(source, destination, args.map)
+    from pii_vault.mapping import mapping_is_encrypted
+
+    encrypted = mapping_is_encrypted(args.map)
+    passphrase = resolve_passphrase(
+        required=encrypted,
+        prompt="Passphrase for the mapping file: ",
+    )
+    mapping = restore_file(source, destination, args.map, passphrase)
+    if mapping.plaintext_warning:
+        print(f"Warning: {mapping.plaintext_warning}")
     print(f"Wrote {destination}")
+    for part in mapping.removed_parts:
+        print(f"Restored removed item: {part.name}")
     return 0
 
 
 def cmd_pseudonymise(args: argparse.Namespace) -> int:
     source = Path(args.source)
+    passphrase = resolve_passphrase(required=True, prompt="Passphrase for the mapping file: ", confirm=True)
     session = scan_file(source)
     if args.review:
-        session = load_review(args.review)
+        session = load_review(args.review, passphrase)
+        if session.plaintext_warning:
+            print(f"Warning: {session.plaintext_warning}")
     elif not args.yes:
         review_path = _default_review_path(source)
-        save_review(session, review_path)
+        save_review(session, review_path, passphrase or "")
         print(f"Review required before export. Open {review_path} or run: pii-vault serve")
         print("To accept every detection without review, pass --yes.")
         return 2
     destination = Path(args.out) if args.out else _default_output_path(source)
     mapping_path = Path(args.map) if args.map else _default_map_path(source)
-    mapping = export_file(source, destination, mapping_path, session)
+    mapping = export_file(source, destination, mapping_path, session, passphrase or "")
     print(f"Wrote {destination}")
-    print(f"Wrote mapping file {mapping_path} ({len(mapping.entries)} entries). Keep this file local.")
+    print(f"Wrote encrypted mapping file {mapping_path} ({len(mapping.entries)} entries). Keep this file local.")
     return 0
 
 
@@ -108,12 +127,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    scan = sub.add_parser("scan", help="Detect personal data and write a review file.")
+    scan = sub.add_parser("scan", help="Detect personal data and write an encrypted review file.")
     scan.add_argument("source")
     scan.add_argument("-o", "--out", help="Review JSON path")
     scan.set_defaults(func=cmd_scan)
 
-    export = sub.add_parser("export", help="Apply accepted detections and write a mapping file.")
+    export = sub.add_parser("export", help="Apply accepted detections and write an encrypted mapping file.")
     export.add_argument("source")
     export.add_argument("--review", help="Review JSON from scan")
     export.add_argument("-o", "--out", help="Pseudonymised output path")

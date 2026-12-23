@@ -4,6 +4,8 @@ from zipfile import ZipFile
 from pii_vault.documents.docx_io import load_docx
 from pii_vault.engine import export_file, restore_file, scan_file
 
+from conftest import TEST_PASSPHRASE
+
 
 def _docx_text(path: Path) -> str:
     return load_docx(path).combined_text()
@@ -28,7 +30,7 @@ def test_docx_export_and_restore(samples_dir: Path, workdir: Path):
     session = scan_file(source)
     output = workdir / "letter.pseudonymised.docx"
     mapping_path = workdir / "letter.pii-map.json"
-    export_file(source, output, mapping_path, session)
+    export_file(source, output, mapping_path, session, TEST_PASSPHRASE)
 
     exported = _docx_text(output)
     assert "Tan Wei Ming" not in exported
@@ -42,7 +44,7 @@ def test_docx_export_and_restore(samples_dir: Path, workdir: Path):
         assert "word/document.xml" in archive.namelist()
 
     restored = workdir / "letter.restored.docx"
-    restore_file(output, restored, mapping_path)
+    restore_file(output, restored, mapping_path, TEST_PASSPHRASE)
     restored_text = _docx_text(restored)
     assert "Tan Wei Ming" in restored_text
     assert "S1234567D" in restored_text

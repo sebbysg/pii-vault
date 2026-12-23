@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from zipfile import ZIP_DEFLATED, ZipFile
 
 from docx import Document
 from docx.oxml.ns import qn
@@ -69,7 +70,25 @@ def write_docx() -> Path:
     insert.append(run)
     tracked._p.append(insert)
     document.save(path)
+    _add_people_and_embedding(path)
     return path
+
+
+def _add_people_and_embedding(path: Path) -> None:
+    people_xml = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w15:people xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml">
+  <w15:person w15:author="Alex Example">
+    <w15:presenceInfo w15:providerId="None" w15:userId="alex.example@example.com"/>
+  </w15:person>
+</w15:people>
+"""
+    tmp = path.with_suffix(".tmp.docx")
+    with ZipFile(path, "r") as reader, ZipFile(tmp, "w", compression=ZIP_DEFLATED) as writer:
+        for info in reader.infolist():
+            writer.writestr(info, reader.read(info.filename))
+        writer.writestr("word/people.xml", people_xml)
+        writer.writestr("word/embeddings/oleObject1.bin", b"OLE synthetic payload for Casey Example")
+    tmp.replace(path)
 
 
 def write_pdf() -> Path:
@@ -139,7 +158,11 @@ def write_pdf() -> Path:
         }
     )
     writer._root_object[NameObject("/AcroForm")] = writer._add_object(acro)
-    writer.add_attachment("notes.txt", b"Synthetic attachment, not scanned.")
+    writer.add_attachment(
+        "notes.txt",
+        b"Attachment contact: Tan Wei Ming, wei.ming.tan@example.com, +65 9123 4567\n",
+    )
+    writer.add_attachment("scan.bin", b"Unprocessable synthetic attachment for Casey Example")
     with path.open("wb") as handle:
         writer.write(handle)
     raw.unlink(missing_ok=True)

@@ -97,10 +97,11 @@ endobj
 12 0 obj
 <<
 /Type /EmbeddedFile
-/Length 34
+/Length 74
 >>
 stream
-Synthetic attachment, not scanned.
+Attachment contact: Tan Wei Ming, wei.ming.tan@example.com, +65 9123 4567
+
 endstream
 endobj
 13 0 obj
@@ -119,11 +120,29 @@ endobj
 endobj
 15 0 obj
 <<
-/Names [ (notes\056txt) 13 0 R ]
+/Names [ (notes\056txt) 13 0 R (scan\056bin) 17 0 R ]
+>>
+endobj
+16 0 obj
+<<
+/Type /EmbeddedFile
+/Length 52
+>>
+stream
+Unprocessable synthetic attachment for Casey Example
+endstream
+endobj
+17 0 obj
+<<
+/Type /Filespec
+/F (scan\056bin)
+/EF <<
+/F 16 0 R
+>>
 >>
 endobj
 xref
-0 16
+0 18
 0000000000 65535 f 
 0000000015 00000 n 
 0000000166 00000 n 
@@ -137,15 +156,17 @@ xref
 0000001257 00000 n 
 0000001431 00000 n 
 0000001495 00000 n 
-0000001600 00000 n 
-0000001676 00000 n 
-0000001720 00000 n 
+0000001640 00000 n 
+0000001716 00000 n 
+0000001760 00000 n 
+0000001836 00000 n 
+0000001959 00000 n 
 trailer
 <<
-/Size 16
+/Size 18
 /Root 3 0 R
 /Info 1 0 R
 >>
 startxref
-1775
+2034
 %%EOF

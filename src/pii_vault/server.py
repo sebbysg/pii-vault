@@ -199,7 +199,8 @@ class Handler(BaseHTTPRequestHandler):
         source = Path(stored["source"])
         destination = source.with_name(f"{source.stem}.pseudonymised{source.suffix}")
         mapping_path = source.with_name(f"{source.stem}.pii-map.json")
-        export_file(source, destination, mapping_path, review)
+        passphrase = data.get("passphrase")
+        export_file(source, destination, mapping_path, review, passphrase)
         stored["files"] = {"document": str(destination), "mapping": str(mapping_path)}
         payload = {
             "session_id": session_id,
@@ -223,10 +224,18 @@ class Handler(BaseHTTPRequestHandler):
         mapping_path = folder / Path(mapping["filename"] or "mapping.pii-map.json").name
         source.write_bytes(document["data"])
         mapping_path.write_bytes(mapping["data"])
+        passphrase_field = fields.get("passphrase")
+        passphrase = ""
+        if passphrase_field:
+            passphrase = passphrase_field["data"].decode("utf-8")
         destination = folder / f"{source.stem}.restored{source.suffix}"
-        restore_file(source, destination, mapping_path)
+        mapping_obj = restore_file(source, destination, mapping_path, passphrase or None)
         SESSIONS[session_id] = {"files": {"document": str(destination)}}
-        payload = {"session_id": session_id, "document_name": destination.name}
+        payload = {
+            "session_id": session_id,
+            "document_name": destination.name,
+            "warning": mapping_obj.plaintext_warning,
+        }
         status, body, content_type = _json_bytes(payload)
         self._send(status, body, content_type)
 

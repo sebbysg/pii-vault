@@ -6,6 +6,13 @@ import json
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from pii_vault.crypto import (
+    decrypt_payload,
+    encrypt_payload,
+    is_encrypted_payload,
+    require_passphrase,
+)
+
 
 @dataclass
 class Detection:
@@ -29,6 +36,7 @@ class ReviewSession:
     format: str
     warnings: list[str] = field(default_factory=list)
     detections: list[Detection] = field(default_factory=list)
+    plaintext_warning: str = ""
 
     def to_dict(self) -> dict:
         return {
@@ -43,14 +51,14 @@ class ReviewSession:
         return [item for item in self.detections if item.accepted and item.value]
 
 
-def save_review(session: ReviewSession, path: str | Path) -> Path:
+def save_review(session: ReviewSession, path: str | Path, passphrase: str) -> Path:
     target = Path(path)
-    target.write_text(json.dumps(session.to_dict(), indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    envelope = encrypt_payload(session.to_dict(), require_passphrase(passphrase))
+    target.write_text(json.dumps(envelope, indent=2) + "\n", encoding="utf-8")
     return target
 
 
-def load_review(path: str | Path) -> ReviewSession:
-    data = json.loads(Path(path).read_text(encoding="utf-8"))
+def _session_from_dict(data: dict) -> ReviewSession:
     detections = [
         Detection(
             id=item["id"],
@@ -71,6 +79,18 @@ def load_review(path: str | Path) -> ReviewSession:
         warnings=list(data.get("warnings", [])),
         detections=detections,
     )
+
+
+def load_review(path: str | Path, passphrase: str | None = None) -> ReviewSession:
+    raw = json.loads(Path(path).read_text(encoding="utf-8"))
+    if is_encrypted_payload(raw):
+        return _session_from_dict(decrypt_payload(raw, passphrase))
+    session = _session_from_dict(raw)
+    session.plaintext_warning = (
+        "This review file is older plaintext JSON and is not passphrase-protected. "
+        "It contains original personal data."
+    )
+    return session
 
 
 def add_manual_detection(session: ReviewSession, value: str, pii_type: str = "CUSTOM") -> Detection:
