@@ -82,8 +82,9 @@ class MappingFile:
         return pairs
 
 
-def placeholder_for(pii_type: str, index: int) -> str:
-    return f"{PLACEHOLDER_PREFIX}{pii_type}_{index}{PLACEHOLDER_SUFFIX}"
+def placeholder_for(pii_type: str, index: int, *, permanent: bool = False) -> str:
+    kind = f"MASK_{pii_type}" if permanent else pii_type
+    return f"{PLACEHOLDER_PREFIX}{kind}_{index}{PLACEHOLDER_SUFFIX}"
 
 
 def build_mapping(
@@ -91,6 +92,7 @@ def build_mapping(
     *,
     source_name: str = "",
     source_sha256: str = "",
+    permanent: bool = False,
 ) -> MappingFile:
     """Build a consistent mapping from (type, original value) pairs."""
     mapping = MappingFile(
@@ -105,7 +107,7 @@ def build_mapping(
         if key in seen or not original:
             continue
         counters[pii_type] = counters.get(pii_type, 0) + 1
-        placeholder = placeholder_for(pii_type, counters[pii_type])
+        placeholder = placeholder_for(pii_type, counters[pii_type], permanent=permanent)
         seen[key] = placeholder
         mapping.entries.append(
             MappingEntry(placeholder=placeholder, original=original, type=pii_type)

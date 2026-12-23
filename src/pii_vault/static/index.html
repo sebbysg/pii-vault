@@ -110,10 +110,12 @@
         </select>
         <button id="addMissed" class="secondary" type="button">Add</button>
       </div>
+      <label style="margin-top:12px"><input id="permanentMode" type="checkbox"> Permanent mask (cannot be undone)</label>
+      <p class="warnbox">Permanent-mask mode replaces personal data with consistent markers and writes no mapping file. It cannot be reversed. Reversible pseudonymisation is the default.</p>
       <label for="exportPass" style="margin-top:12px">Passphrase for the mapping file</label>
-      <input id="exportPass" type="password" autocomplete="new-password" placeholder="Required. Not stored in the file.">
+      <input id="exportPass" type="password" autocomplete="new-password" placeholder="Required unless permanent mask is selected.">
       <div class="row">
-        <button id="exportBtn" class="warn">Export pseudonymised document</button>
+        <button id="exportBtn" class="warn">Export document</button>
       </div>
       <p id="exportStatus"></p>
       <p id="downloadLinks"></p>
@@ -215,8 +217,13 @@
 
     $("exportBtn").addEventListener("click", async () => {
       if (!sessionId) return;
+      const permanent = $("permanentMode").checked;
       const passphrase = $("exportPass").value;
-      if (!passphrase) {
+      if (permanent && !window.confirm("Permanent-mask mode cannot be undone. No mapping file will be written. Continue?")) {
+        $("exportStatus").textContent = "Export cancelled.";
+        return;
+      }
+      if (!permanent && !passphrase) {
         $("exportStatus").textContent = "Enter a passphrase for the mapping file.";
         return;
       }
@@ -229,7 +236,7 @@
       const response = await fetch("/api/export", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ session_id: sessionId, detections, missed, passphrase }),
+        body: JSON.stringify({ session_id: sessionId, detections, missed, passphrase, permanent }),
       });
       const data = await response.json();
       if (!response.ok) {
@@ -238,8 +245,15 @@
       }
       const rejected = detections.filter((item) => !item.accepted).length;
       const remain = rejected ? ` ${rejected} rejected item(s) remain in the exported document.` : "";
-      $("exportStatus").innerHTML = `<span class="ok">Export complete.</span> Keep the mapping file private. Check the exported document before sharing.${remain}`;
-      $("downloadLinks").innerHTML = `
+      const modeNote = data.permanent
+        ? " Permanent-mask mode cannot be undone."
+        : " Keep the mapping file private.";
+      const leakNote = (data.warnings || []).filter((w) => w.startsWith("After export,")).map((w) => `<p class="warnbox">${escapeHtml(w)}</p>`).join("");
+      $("exportStatus").innerHTML = `<span class="ok">Export complete.</span>${modeNote} Check the exported document before sharing.${remain}${leakNote}`;
+      $("downloadLinks").innerHTML = data.permanent
+        ? `<a href="/api/download?session=${sessionId}&kind=document">Download ${escapeHtml(data.document_name)}</a><br>
+           <a href="/api/download?session=${sessionId}&kind=marker">Download mask marker (no originals)</a>`
+        : `
         <a href="/api/download?session=${sessionId}&kind=document">Download ${escapeHtml(data.document_name)}</a><br>
         <a href="/api/download?session=${sessionId}&kind=mapping">Download ${escapeHtml(data.mapping_name)}</a>
       `;
@@ -251,15 +265,15 @@
     $("restoreBtn").addEventListener("click", async () => {
       const file = $("restoreDoc").files[0];
       const mapping = $("restoreMap").files[0];
-      if (!file || !mapping) {
-        $("restoreStatus").textContent = "Choose both files.";
+      if (!file) {
+        $("restoreStatus").textContent = "Choose the document to restore.";
         return;
       }
       $("restoreStatus").textContent = "Restoring…";
       try {
       const form = new FormData();
       form.append("file", file);
-      form.append("mapping", mapping);
+      if (mapping) form.append("mapping", mapping);
       form.append("passphrase", $("restorePass").value);
       const response = await fetch("/api/restore", { method: "POST", body: form });
       const data = await response.json();

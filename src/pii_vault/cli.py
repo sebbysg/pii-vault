@@ -16,8 +16,9 @@ def _default_review_path(source: Path) -> Path:
     return source.with_suffix(source.suffix + ".review.json")
 
 
-def _default_output_path(source: Path) -> Path:
-    return source.with_name(f"{source.stem}.pseudonymised{source.suffix}")
+def _default_output_path(source: Path, permanent: bool = False) -> Path:
+    tag = "masked" if permanent else "pseudonymised"
+    return source.with_name(f"{source.stem}.{tag}{source.suffix}")
 
 
 def _default_map_path(source: Path) -> Path:
@@ -48,8 +49,10 @@ def cmd_scan(args: argparse.Namespace) -> int:
 
 def cmd_export(args: argparse.Namespace) -> int:
     source = Path(args.source)
-    passphrase = resolve_passphrase(required=True, prompt="Passphrase for the mapping file: ", confirm=True)
+    permanent = bool(getattr(args, "permanent", False))
+    passphrase = None
     if args.review:
+        passphrase = resolve_passphrase(required=True, prompt="Passphrase for the review file: ")
         session = load_review(args.review, passphrase)
         if session.plaintext_warning:
             print(f"Warning: {session.plaintext_warning}")
@@ -58,17 +61,31 @@ def cmd_export(args: argparse.Namespace) -> int:
         if not args.yes:
             print("No review file given. Re-run with --review after checking detections, or pass --yes to accept all.")
             return 2
+    if permanent:
+        print("Permanent-mask mode cannot be undone. No mapping file will be written.")
+    else:
+        passphrase = resolve_passphrase(required=True, prompt="Passphrase for the mapping file: ", confirm=True)
     for value in args.add or []:
         add_missed_item(session, value, args.add_type)
     for value in args.reject or []:
         for item in session.detections:
             if item.value == value:
                 item.accepted = False
-    destination = Path(args.out) if args.out else _default_output_path(source)
-    mapping_path = Path(args.map) if args.map else _default_map_path(source)
-    mapping = export_file(source, destination, mapping_path, session, passphrase or "")
+    destination = Path(args.out) if args.out else _default_output_path(source, permanent)
+    mapping_path = None if permanent else (Path(args.map) if args.map else _default_map_path(source))
+    mapping = export_file(
+        source,
+        destination,
+        mapping_path,
+        session,
+        passphrase or "",
+        mode="permanent-mask" if permanent else "pseudonymise",
+    )
     print(f"Wrote {destination}")
-    print(f"Wrote encrypted mapping file {mapping_path} ({len(mapping.entries)} entries). Keep this file local.")
+    if mapping is None:
+        print("Permanent-mask export complete. The originals cannot be restored.")
+    else:
+        print(f"Wrote encrypted mapping file {mapping_path} ({len(mapping.entries)} entries). Keep this file local.")
     for warning in session.warnings:
         print(f"Warning: {warning}")
     return 0
@@ -78,7 +95,12 @@ def cmd_restore(args: argparse.Namespace) -> int:
     source = Path(args.source)
     destination = Path(args.out) if args.out else _default_restore_path(source)
     from pii_vault.mapping import mapping_is_encrypted
+    from pii_vault.maskmode import is_permanently_masked
 
+    if is_permanently_masked(source, args.map):
+        restore_file(source, destination, args.map, None)
+    if not args.map:
+        raise ValueError("A mapping file is required to restore a pseudonymised document.")
     encrypted = mapping_is_encrypted(args.map)
     passphrase = resolve_passphrase(
         required=encrypted,
@@ -95,23 +117,42 @@ def cmd_restore(args: argparse.Namespace) -> int:
 
 def cmd_pseudonymise(args: argparse.Namespace) -> int:
     source = Path(args.source)
-    passphrase = resolve_passphrase(required=True, prompt="Passphrase for the mapping file: ", confirm=True)
+    permanent = bool(getattr(args, "permanent", False))
+    passphrase = None
     session = scan_file(source)
     if args.review:
+        passphrase = resolve_passphrase(required=True, prompt="Passphrase for the review file: ")
         session = load_review(args.review, passphrase)
         if session.plaintext_warning:
             print(f"Warning: {session.plaintext_warning}")
     elif not args.yes:
+        passphrase = resolve_passphrase(required=True, prompt="Passphrase for the review file: ", confirm=True)
         review_path = _default_review_path(source)
         save_review(session, review_path, passphrase or "")
         print(f"Review required before export. Open {review_path} or run: pii-vault serve")
         print("To accept every detection without review, pass --yes.")
         return 2
-    destination = Path(args.out) if args.out else _default_output_path(source)
-    mapping_path = Path(args.map) if args.map else _default_map_path(source)
-    mapping = export_file(source, destination, mapping_path, session, passphrase or "")
+    if not permanent:
+        passphrase = resolve_passphrase(required=True, prompt="Passphrase for the mapping file: ", confirm=True)
+    if permanent:
+        print("Permanent-mask mode cannot be undone. No mapping file will be written.")
+    destination = Path(args.out) if args.out else _default_output_path(source, permanent)
+    mapping_path = None if permanent else (Path(args.map) if args.map else _default_map_path(source))
+    mapping = export_file(
+        source,
+        destination,
+        mapping_path,
+        session,
+        None if permanent else (passphrase or ""),
+        mode="permanent-mask" if permanent else "pseudonymise",
+    )
     print(f"Wrote {destination}")
-    print(f"Wrote encrypted mapping file {mapping_path} ({len(mapping.entries)} entries). Keep this file local.")
+    if mapping is None:
+        print("Permanent-mask export complete. The originals cannot be restored.")
+    else:
+        print(f"Wrote encrypted mapping file {mapping_path} ({len(mapping.entries)} entries). Keep this file local.")
+    for warning in session.warnings:
+        print(f"Warning: {warning}")
     return 0
 
 
@@ -141,11 +182,16 @@ def build_parser() -> argparse.ArgumentParser:
     export.add_argument("--add", action="append", help="Add a missed value")
     export.add_argument("--add-type", default="CUSTOM")
     export.add_argument("--reject", action="append", help="Reject a detected value")
+    export.add_argument(
+        "--permanent",
+        action="store_true",
+        help="Permanently mask accepted values and write no mapping file",
+    )
     export.set_defaults(func=cmd_export)
 
     restore = sub.add_parser("restore", help="Restore original values from a local mapping file.")
     restore.add_argument("source")
-    restore.add_argument("--map", required=True, help="Mapping file created at export")
+    restore.add_argument("--map", help="Mapping file created at export")
     restore.add_argument("-o", "--out", help="Restored output path")
     restore.set_defaults(func=cmd_restore)
 
@@ -155,6 +201,7 @@ def build_parser() -> argparse.ArgumentParser:
     pseudo.add_argument("-o", "--out")
     pseudo.add_argument("--map")
     pseudo.add_argument("--yes", action="store_true")
+    pseudo.add_argument("--permanent", action="store_true")
     pseudo.set_defaults(func=cmd_pseudonymise)
 
     serve_cmd = sub.add_parser("serve", help="Open the local review interface on 127.0.0.1.")

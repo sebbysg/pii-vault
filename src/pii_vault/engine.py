@@ -8,8 +8,13 @@ from pathlib import Path
 from pii_vault.crypto import require_passphrase
 from pii_vault.detect import detect, find_literal
 from pii_vault.documents import load_document, restore_document, write_document
+from pii_vault.leakcheck import residual_warning
 from pii_vault.mapping import MappingFile, apply_pairs, build_mapping, load_mapping, save_mapping
+from pii_vault.maskmode import MASK_MESSAGE, is_permanently_masked, write_mask_marker
 from pii_vault.review import Detection, ReviewSession, add_manual_detection
+
+MODE_PSEUDONYMISE = "pseudonymise"
+MODE_PERMANENT = "permanent-mask"
 
 
 def sha256_file(path: str | Path) -> str:
@@ -104,35 +109,58 @@ def refresh_manual_counts(session: ReviewSession, path: str | Path) -> None:
 def export_file(
     source: str | Path,
     destination: str | Path,
-    mapping_path: str | Path,
+    mapping_path: str | Path | None,
     session: ReviewSession,
-    passphrase: str,
-) -> MappingFile:
-    secret = require_passphrase(passphrase)
+    passphrase: str | None = None,
+    mode: str = MODE_PSEUDONYMISE,
+) -> MappingFile | None:
     refresh_manual_counts(session, source)
-    accepted = [(item.type, item.value) for item in session.accepted_items()]
+    accepted_items = session.accepted_items()
+    accepted = [(item.type, item.value) for item in accepted_items]
     mapping = build_mapping(
         accepted,
         source_name=Path(source).name,
         source_sha256=sha256_file(source),
+        permanent=mode == MODE_PERMANENT,
     )
+    permanent = mode == MODE_PERMANENT
+    removed_parts = [] if permanent else mapping.removed_parts
     write_warnings = write_document(
         source,
         destination,
         mapping.forward_pairs(),
-        removed_parts=mapping.removed_parts,
+        removed_parts=removed_parts,
     )
     session.warnings.extend(warning for warning in write_warnings if warning not in session.warnings)
-    save_mapping(mapping, mapping_path, secret)
-    return mapping
+    if permanent:
+        if removed_parts:
+            session.warnings.append(
+                "Permanent-mask mode removed embedded files that could not be processed. "
+                "Those files cannot be restored."
+            )
+        write_mask_marker(destination)
+        session.warnings.append(MASK_MESSAGE)
+    else:
+        secret = require_passphrase(passphrase)
+        if mapping_path is None:
+            raise ValueError("A mapping file path is required for reversible pseudonymisation.")
+        save_mapping(mapping, mapping_path, secret)
+    leftover = residual_warning(destination, [item.value for item in accepted_items])
+    if leftover and leftover not in session.warnings:
+        session.warnings.append(leftover)
+    return None if permanent else mapping
 
 
 def restore_file(
     source: str | Path,
     destination: str | Path,
-    mapping_path: str | Path,
+    mapping_path: str | Path | None,
     passphrase: str | None = None,
 ) -> MappingFile:
+    if is_permanently_masked(source, mapping_path):
+        raise ValueError(MASK_MESSAGE)
+    if not mapping_path:
+        raise ValueError("A mapping file is required to restore a pseudonymised document.")
     mapping = load_mapping(mapping_path, passphrase)
     restore_document(
         source,

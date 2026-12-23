@@ -197,15 +197,32 @@ class Handler(BaseHTTPRequestHandler):
         for missed in data.get("missed", []):
             add_missed_item(review, missed.get("value", ""), missed.get("type", "CUSTOM"))
         source = Path(stored["source"])
-        destination = source.with_name(f"{source.stem}.pseudonymised{source.suffix}")
-        mapping_path = source.with_name(f"{source.stem}.pii-map.json")
+        permanent = bool(data.get("permanent"))
+        tag = "masked" if permanent else "pseudonymised"
+        destination = source.with_name(f"{source.stem}.{tag}{source.suffix}")
+        mapping_path = None if permanent else source.with_name(f"{source.stem}.pii-map.json")
         passphrase = data.get("passphrase")
-        export_file(source, destination, mapping_path, review, passphrase)
-        stored["files"] = {"document": str(destination), "mapping": str(mapping_path)}
+        export_file(
+            source,
+            destination,
+            mapping_path,
+            review,
+            passphrase,
+            mode="permanent-mask" if permanent else "pseudonymise",
+        )
+        files = {"document": str(destination)}
+        if mapping_path is not None:
+            files["mapping"] = str(mapping_path)
+        else:
+            from pii_vault.maskmode import marker_path_for
+
+            files["marker"] = str(marker_path_for(destination))
+        stored["files"] = files
         payload = {
             "session_id": session_id,
             "document_name": destination.name,
-            "mapping_name": mapping_path.name,
+            "mapping_name": mapping_path.name if mapping_path else "",
+            "permanent": permanent,
             "warnings": review.warnings,
         }
         status, body, content_type = _json_bytes(payload)
@@ -215,15 +232,23 @@ class Handler(BaseHTTPRequestHandler):
         fields = _parse_multipart(self)
         document = fields.get("file")
         mapping = fields.get("mapping")
-        if not document or not mapping:
-            raise ValueError("Choose both the pseudonymised document and the mapping file.")
+        if not document:
+            raise ValueError("Choose the pseudonymised document.")
         session_id = uuid.uuid4().hex
         folder = WORKDIR / session_id
         folder.mkdir(parents=True, exist_ok=True)
         source = folder / Path(document["filename"] or "document.txt").name
-        mapping_path = folder / Path(mapping["filename"] or "mapping.pii-map.json").name
         source.write_bytes(document["data"])
-        mapping_path.write_bytes(mapping["data"])
+        mapping_path = None
+        if mapping and mapping.get("data"):
+            mapping_path = folder / Path(mapping["filename"] or "mapping.pii-map.json").name
+            mapping_path.write_bytes(mapping["data"])
+        else:
+            from pii_vault.maskmode import is_permanently_masked
+
+            if is_permanently_masked(source):
+                restore_file(source, folder / "unused", None, None)
+            raise ValueError("Choose both the pseudonymised document and the mapping file.")
         passphrase_field = fields.get("passphrase")
         passphrase = ""
         if passphrase_field:
