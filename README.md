@@ -42,7 +42,7 @@ Reversible pseudonymisation is the default. It writes an encrypted mapping file 
 Permanent-mask mode uses markers such as `[[MASK_PERSON_1]]`, so the same original value becomes the same marker throughout the document, but it writes no mapping file. Nothing stored locally can restore the originals. The tool warns you before export that this mode cannot be undone. Restore refuses a permanently masked document with that explanation. A masked `.txt` file ends with the marker `[[PIIVAULT_PERMANENT_MASK]]` so restore can recognise it.
 
 - Command line: add `--permanent` to `export` or `pseudonymise`.
-- Local UI: tick **Permanent mask (cannot be undone)** and confirm the warning.
+- Desktop GUI and local browser UI: tick **Permanent mask (cannot be undone)** and confirm the warning.
 
 After every export, PII Vault rescans the exported document. If any accepted original value is still present, it warns how many accepted values remain. The warning does not repeat those values.
 
@@ -51,7 +51,7 @@ After every export, PII Vault rescans the exported document. If any accepted ori
 New mapping files and CLI review files are encrypted with a passphrase you choose. Encryption uses AES-256-GCM and scrypt. The passphrase is not stored in the mapping file, the review file, the document, or the logs.
 
 - Command line: you are prompted for the passphrase. For scripts and tests, set `PII_VAULT_PASSPHRASE`.
-- Local UI: enter the passphrase on the export and restore forms.
+- Desktop GUI and local browser UI: enter the passphrase on the export and restore forms. The desktop GUI also asks you to confirm the passphrase before a reversible export.
 - Restore of a new mapping file needs the same passphrase. A wrong passphrase fails and does not write a restored document.
 - Older plaintext mapping or review files can still be opened, but the tool warns that they are unprotected.
 
@@ -73,7 +73,18 @@ Check these before you rely on an export:
 
 1. Install [Python 3.10 or later](https://www.python.org/downloads/) and tick **Add python.exe to PATH**.
 2. Open this folder in Command Prompt or PowerShell.
-3. Double-click `start.bat`, or run:
+3. For the native desktop window, double-click `start-gui.bat`, or run:
+
+```bat
+py -3 -m venv .venv
+.venv\Scripts\activate
+python -m pip install -e ".[gui]"
+python -m pii_vault gui
+```
+
+The desktop window runs entirely on this computer. It does not start a local web server and does not open a browser.
+
+To use the local browser UI instead, double-click `start.bat`, or run:
 
 ```bat
 py -3 -m venv .venv
@@ -84,6 +95,39 @@ python -m pii_vault serve
 
 The local page opens at [http://127.0.0.1:8765/](http://127.0.0.1:8765/). It listens only on this computer.
 
+On macOS or Linux, use `start-gui.sh` for the desktop window or `start.sh` for the local browser UI.
+
+## Desktop GUI
+
+```bat
+pii-vault gui
+python -m pii_vault gui
+```
+
+Install the GUI extra first: `python -m pip install -e ".[gui]"`. The window calls the same offline scan, review, export, and restore code as the command line.
+
+1. Open **Scan & Review**, choose a `.docx`, `.pdf`, or `.txt` file, or drop it onto the file area. The original is read from its path on disk.
+2. Accept or reject detections, add any missed terms, and read the scan warnings.
+3. Export in reversible mode with a passphrase and confirmation, or tick **Permanent mask (cannot be undone)** and confirm the warning.
+4. Use the **Restore** tab with the pseudonymised document, the `.pii-map.json` mapping file, and the same passphrase.
+
+A status banner in the window states that processing is local and offline, with no network calls and no AI.
+
+## Standalone Windows executable
+
+You can build a single-file Windows `.exe` that opens the desktop GUI:
+
+```bat
+py -3 -m venv .venv
+.venv\Scripts\activate
+python -m pip install -e ".[gui]" pyinstaller
+pyinstaller --noconfirm scripts\pii_vault_gui.spec
+```
+
+Or run `scripts\build_windows_exe.bat`. The executable is written to `dist\PIIVault.exe`.
+
+The build is unsigned. Windows SmartScreen may warn that the publisher is unknown. That warning is expected for an unsigned binary. Only run a build you produced yourself or otherwise trust.
+
 ## Command line
 
 ```bat
@@ -91,9 +135,11 @@ pii-vault scan letter.docx
 pii-vault export letter.docx --review letter.docx.review.json
 pii-vault export letter.docx --review letter.docx.review.json --permanent
 pii-vault restore letter.pseudonymised.docx --map letter.pii-map.json
+pii-vault gui
+pii-vault serve
 ```
 
-`scan` writes an encrypted review file and prints the detections. Use the local UI to accept or reject items, or pass `--reject` and `--add` on export. `--yes` accepts every detection without review and is meant for tests, not for documents you will share.
+`scan` writes an encrypted review file and prints the detections. Use the desktop GUI or the local browser UI to accept or reject items, or pass `--reject` and `--add` on export. `--yes` accepts every detection without review and is meant for tests, not for documents you will share.
 
 ## Review, export, restore
 
@@ -108,11 +154,11 @@ Keep the mapping file and passphrase local. Do not send them to an AI assistant 
 ## Tests
 
 ```bat
-python -m pip install -e ".[dev]"
+python -m pip install -e ".[dev,gui]"
 pytest -q
 ```
 
-Tests use synthetic documents only. They supply the passphrase through `PII_VAULT_PASSPHRASE`.
+Tests use synthetic documents only. They supply the passphrase through `PII_VAULT_PASSPHRASE`. Desktop GUI tests run headlessly with `QT_QPA_PLATFORM=offscreen`.
 
 ## Licence and data
 

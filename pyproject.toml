@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pii-vault"
-version = "2.2.0"
+version = "2.3.0"
 description = "Offline pseudonymisation for .docx, .pdf, and .txt documents"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -16,6 +16,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+gui = ["PySide6-Essentials>=6.6"]
 dev = ["pytest>=8.0"]
 
 [project.scripts]
