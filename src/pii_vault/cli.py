@@ -12,6 +12,11 @@ from pii_vault.review import load_review, save_review
 from pii_vault.server import serve
 
 
+GUI_INSTALL_HINT = (
+    "The desktop GUI requires PySide6-Essentials. Install it with: pip install 'pii-vault[gui]'"
+)
+
+
 def _default_review_path(source: Path) -> Path:
     return source.with_suffix(source.suffix + ".review.json")
 
@@ -187,6 +192,15 @@ def _add_export_anyway(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def cmd_gui(args: argparse.Namespace) -> int:
+    try:
+        from pii_vault.gui import run_gui
+    except ImportError:
+        print(GUI_INSTALL_HINT, file=sys.stderr)
+        return 1
+    return run_gui()
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="pii-vault",
@@ -238,11 +252,19 @@ def build_parser() -> argparse.ArgumentParser:
     serve_cmd.add_argument("--no-browser", action="store_true")
     serve_cmd.set_defaults(func=cmd_serve)
 
+    gui_cmd = sub.add_parser(
+        "gui",
+        help="Open the native desktop window. No local server or browser.",
+    )
+    gui_cmd.set_defaults(func=cmd_gui)
+
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
+    if argv is None and getattr(sys, "frozen", False) and len(sys.argv) == 1:
+        argv = ["gui"]
     args = parser.parse_args(argv)
     if getattr(args, "host", "127.0.0.1") not in {"127.0.0.1", "localhost"}:
         print("The local interface binds only to 127.0.0.1 or localhost.", file=sys.stderr)
