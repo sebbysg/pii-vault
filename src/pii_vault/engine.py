@@ -3,18 +3,44 @@
 from __future__ import annotations
 
 import hashlib
+import shutil
+import tempfile
 from pathlib import Path
 
 from pii_vault.crypto import require_passphrase
-from pii_vault.detect import detect, find_literal
+from pii_vault.detect import detect, find_value
 from pii_vault.documents import load_document, restore_document, write_document
-from pii_vault.leakcheck import residual_warning
-from pii_vault.mapping import MappingFile, apply_pairs, build_mapping, load_mapping, save_mapping
-from pii_vault.maskmode import MASK_MESSAGE, is_permanently_masked, write_mask_marker
+from pii_vault.documents.base import DocumentBundle
+from pii_vault.leakcheck import check_export
+from pii_vault.mapping import (
+    INITIALS_TYPE,
+    MappingFile,
+    build_mapping,
+    load_mapping,
+    save_mapping,
+)
+from pii_vault.maskmode import (
+    MASK_MESSAGE,
+    is_permanently_masked,
+    marker_path_for,
+    write_mask_marker,
+)
+from pii_vault.matching import apply_pairs
 from pii_vault.review import Detection, ReviewSession, add_manual_detection
 
 MODE_PSEUDONYMISE = "pseudonymise"
 MODE_PERMANENT = "permanent-mask"
+
+
+class ExportBlocked(ValueError):
+    """Raised when a person must check the document before it is written."""
+
+    def __init__(self, reasons: list[str]) -> None:
+        self.reasons = reasons
+        super().__init__(
+            "Export stopped. No file was written, because personal data may remain: "
+            + " ".join(reasons)
+        )
 
 
 def sha256_file(path: str | Path) -> str:
@@ -59,51 +85,76 @@ def scan_file(path: str | Path) -> ReviewSession:
     bundle = load_document(path)
     grouped: dict[tuple[str, str], Detection] = {}
     order: list[tuple[str, str]] = []
+
+    def add(pii_type: str, value: str, location: str, context: str) -> None:
+        _add_detection(
+            grouped, order, pii_type=pii_type, value=value, location=location, context=context
+        )
+
     for chunk in bundle.chunks:
-        spans = detect(chunk.text)
-        for span in spans:
-            _add_detection(
-                grouped,
-                order,
-                pii_type=span.type,
-                value=span.value,
-                location=chunk.location,
-                context=span.context,
-            )
+        if chunk.location == "initials":
+            add(INITIALS_TYPE, chunk.text, "identity", chunk.text)
+            continue
+        for span in detect(chunk.text):
+            add(span.type, span.value, chunk.location, span.context)
         if chunk.location == "identity" and chunk.text.strip():
-            identity = chunk.text.strip()
             # Author attributes are identities even when the name detector misses them.
-            _add_detection(
-                grouped,
-                order,
-                pii_type="PERSON",
-                value=identity,
-                location=chunk.location,
-                context=identity,
-            )
-    session = ReviewSession(
+            add("PERSON", chunk.text.strip(), chunk.location, chunk.text.strip())
+    _add_other_forms(bundle, grouped, add)
+    return ReviewSession(
         source_name=Path(path).name,
         source_path=str(Path(path).resolve()),
         format=bundle.format,
-        warnings=list(bundle.warnings),
+        warnings=bundle.warnings + bundle.unverified,
         detections=[grouped[key] for key in order],
     )
-    return session
+
+
+def _add_other_forms(bundle: DocumentBundle, grouped: dict, add) -> None:
+    """List every written form of each value, such as "TAN WEI MING"."""
+    values = {value for _, value in grouped}
+    for item in list(grouped.values()):
+        if item.type == INITIALS_TYPE:
+            continue
+        for chunk in bundle.chunks:
+            if chunk.location == "initials":
+                continue
+            for span in find_value(chunk.text, item.value, item.type):
+                if span.value not in values:
+                    add(span.type, span.value, chunk.location, span.context)
 
 
 def refresh_manual_counts(session: ReviewSession, path: str | Path) -> None:
     bundle = load_document(path)
-    combined = bundle.combined_text()
     for item in session.detections:
         if item.source != "manual":
             continue
-        matches = find_literal(combined, item.value, item.type)
-        item.count = len(matches)
-        if matches and "manual" in item.locations:
-            item.locations = ["manual"]
+        item.count = 0
+        found_in: list[str] = []
         for chunk in bundle.chunks:
-            if item.value in chunk.text and chunk.location not in item.locations:
-                item.locations.append(chunk.location)
+            matches = find_value(chunk.text, item.value, item.type)
+            item.count += len(matches)
+            if matches and chunk.location not in found_in:
+                found_in.append(chunk.location)
+        item.locations = ["manual", *found_in]
+
+
+def _accepted_forms(session: ReviewSession, bundle: DocumentBundle) -> list[tuple[str, str]]:
+    """Accepted values plus their other written forms, except rejected ones."""
+    accepted = [(item.type, item.value) for item in session.accepted_items()]
+    known = {value for _, value in accepted}
+    rejected = {item.value for item in session.detections if not item.accepted} - known
+    forms: list[tuple[str, str]] = []
+    for pii_type, value in accepted:
+        forms.append((pii_type, value))
+        if pii_type == INITIALS_TYPE:
+            continue
+        for chunk in bundle.chunks:
+            for span in find_value(chunk.text, value, pii_type):
+                if span.value not in known and span.value not in rejected:
+                    known.add(span.value)
+                    forms.append((pii_type, span.value))
+    return forms
 
 
 def export_file(
@@ -113,41 +164,62 @@ def export_file(
     session: ReviewSession,
     passphrase: str | None = None,
     mode: str = MODE_PSEUDONYMISE,
+    confirmed: bool = False,
 ) -> MappingFile | None:
+    """Write the exported document, its mapping file, or its mask marker.
+
+    Raises ExportBlocked, and writes nothing, when personal data may remain.
+    Pass ``confirmed=True`` only after a person has read the reasons.
+    """
+    permanent = mode == MODE_PERMANENT
+    secret = None if permanent else require_passphrase(passphrase)
+    if not permanent and mapping_path is None:
+        raise ValueError("A mapping file path is required for reversible pseudonymisation.")
     refresh_manual_counts(session, source)
-    accepted_items = session.accepted_items()
-    accepted = [(item.type, item.value) for item in accepted_items]
+    forms = _accepted_forms(session, load_document(source))
     mapping = build_mapping(
-        accepted,
+        forms,
         source_name=Path(source).name,
         source_sha256=sha256_file(source),
-        permanent=mode == MODE_PERMANENT,
+        permanent=permanent,
     )
-    permanent = mode == MODE_PERMANENT
     removed_parts = [] if permanent else mapping.removed_parts
-    write_warnings = write_document(
-        source,
-        destination,
-        mapping.forward_pairs(),
-        removed_parts=removed_parts,
-    )
-    session.warnings.extend(warning for warning in write_warnings if warning not in session.warnings)
-    if permanent:
-        if removed_parts:
-            session.warnings.append(
-                "Permanent-mask mode removed embedded files that could not be processed. "
-                "Those files cannot be restored."
-            )
-        write_mask_marker(destination)
-        session.warnings.append(MASK_MESSAGE)
-    else:
-        secret = require_passphrase(passphrase)
-        if mapping_path is None:
-            raise ValueError("A mapping file path is required for reversible pseudonymisation.")
-        save_mapping(mapping, mapping_path, secret)
-    leftover = residual_warning(destination, [item.value for item in accepted_items])
-    if leftover and leftover not in session.warnings:
-        session.warnings.append(leftover)
+    target = Path(destination)
+    with tempfile.TemporaryDirectory(prefix="pii-vault-export-") as folder:
+        # Checked in a private folder first, so a leaky file never reaches the
+        # place where someone might pick it up and share it.
+        draft = Path(folder) / target.name
+        write_warnings = write_document(
+            source,
+            draft,
+            mapping.forward_pairs(),
+            removed_parts=removed_parts,
+            initials_pairs=mapping.initials_pairs(),
+        )
+        if permanent:
+            if removed_parts:
+                write_warnings.append(
+                    "Permanent-mask mode removed embedded files that could not be processed. "
+                    "Those files cannot be restored."
+                )
+            write_mask_marker(draft)
+            write_warnings.append(MASK_MESSAGE)
+        to_check = [value for pii_type, value in forms if pii_type != INITIALS_TYPE]
+        kept = [item.value for item in session.detections if not item.accepted]
+        reasons = check_export(draft, to_check, kept).reasons()
+        session.warnings = [item for item in session.warnings if item not in session.export_reasons]
+        session.export_reasons = reasons
+        if reasons and not confirmed:
+            raise ExportBlocked(reasons)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if secret is not None:
+            save_mapping(mapping, mapping_path, secret)
+        shutil.copyfile(draft, target)
+        if permanent:
+            shutil.copyfile(marker_path_for(draft), marker_path_for(target))
+    for warning in write_warnings + reasons:
+        if warning not in session.warnings:
+            session.warnings.append(warning)
     return None if permanent else mapping
 
 
@@ -162,7 +234,7 @@ def restore_file(
     if not mapping_path:
         raise ValueError("A mapping file is required to restore a pseudonymised document.")
     mapping = load_mapping(mapping_path, passphrase)
-    restore_document(
+    mapping.restore_warnings = restore_document(
         source,
         destination,
         mapping.reverse_pairs(),

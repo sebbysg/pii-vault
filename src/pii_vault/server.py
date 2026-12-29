@@ -12,7 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from pii_vault.engine import add_missed_item, export_file, restore_file, scan_file
+from pii_vault.engine import ExportBlocked, add_missed_item, export_file, restore_file, scan_file
 from pii_vault.review import ReviewSession
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -202,14 +202,26 @@ class Handler(BaseHTTPRequestHandler):
         destination = source.with_name(f"{source.stem}.{tag}{source.suffix}")
         mapping_path = None if permanent else source.with_name(f"{source.stem}.pii-map.json")
         passphrase = data.get("passphrase")
-        export_file(
-            source,
-            destination,
-            mapping_path,
-            review,
-            passphrase,
-            mode="permanent-mask" if permanent else "pseudonymise",
-        )
+        # A confirmation counts only after this page has shown the reasons.
+        confirmed = bool(data.get("confirmed")) and bool(stored.get("blocked"))
+        try:
+            export_file(
+                source,
+                destination,
+                mapping_path,
+                review,
+                passphrase,
+                mode="permanent-mask" if permanent else "pseudonymise",
+                confirmed=confirmed,
+            )
+        except ExportBlocked as blocked:
+            stored["blocked"] = blocked.reasons
+            status, body, content_type = _json_bytes(
+                {"error": "Export stopped.", "blocked": blocked.reasons}, 409
+            )
+            self._send(status, body, content_type)
+            return
+        stored["blocked"] = None
         files = {"document": str(destination)}
         if mapping_path is not None:
             files["mapping"] = str(mapping_path)
@@ -260,6 +272,7 @@ class Handler(BaseHTTPRequestHandler):
             "session_id": session_id,
             "document_name": destination.name,
             "warning": mapping_obj.plaintext_warning,
+            "notes": mapping_obj.restore_warnings,
         }
         status, body, content_type = _json_bytes(payload)
         self._send(status, body, content_type)

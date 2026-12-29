@@ -10,6 +10,8 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
+from pii_vault.matching import find_forms
+
 DATA_DIR = Path(__file__).resolve().parent / "data"
 
 # Higher number wins when spans overlap.
@@ -67,8 +69,10 @@ EMAIL_RE = re.compile(
     r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b"
 )
 
-# Singapore NRIC/FIN: S/T/F/G/M + 7 digits + checksum letter.
+# Singapore NRIC/FIN: S/T/F/G/M + 7 digits + checksum letter. A wrong checksum
+# letter is still reported, because a mistyped NRIC identifies someone too.
 NRIC_RE = re.compile(r"\b[STFGM]\d{7}[A-Z]\b", re.IGNORECASE)
+NRIC_SPACED_RE = re.compile(r"\b[STFGM][ \-]?\d{7}[ \-]?[A-Z]\b", re.IGNORECASE)
 
 PHONE_RE = re.compile(
     r"""
@@ -157,24 +161,64 @@ ADDRESS_RE = re.compile(
     re.VERBOSE | re.IGNORECASE,
 )
 
+# A name part in ordinary or full capitals. The second form keeps "O'Brien",
+# "D'Souza", "Jean-Paul" and "McDonald" in one piece.
+NAME_WORD = r"(?:[A-Z][a-z]+(?:[A-Z][a-z]+)?|[A-Z]['’]?[A-Z]+|[A-Z]['’][A-Z][a-z]+)(?:-[A-Z][A-Za-z]+)?"
+
 HONORIFIC_RE = re.compile(
-    r"\b(?:Mr|Mrs|Ms|Miss|Mdm|Madam|Dr|Prof|Sir)\.?\s+"
-    r"([A-Z][a-z]+(?:[ \t]+[A-Z][a-z]+){0,3})\b"
+    r"\b(?:Mr|Mrs|Ms|Miss|Mdm|Madam|Dr|Prof|Sir|MR|MRS|MISS|MDM|MADAM|PROF)\.?[ \t]+"
+    rf"({NAME_WORD}(?:[ \t]+{NAME_WORD}){{0,4}})(?![A-Za-z])"
 )
 
 LABELED_NAME_RE = re.compile(
-    r"(?:(?:[Ff]ull[ \t]+)?[Nn]ame|[Aa]pplicant|[Pp]atient|[Ee]mployee|[Cc]lient|[Cc]ustomer|[Cc]ontact)"
+    r"(?:(?:[Ff]ull[ \t]+)?[Nn]ame|[Aa]pplicant|[Pp]atient|[Ee]mployee|[Cc]lient|[Cc]ustomer|[Cc]ontact"
+    r"|NAME|APPLICANT|PATIENT|EMPLOYEE|CLIENT|CUSTOMER|CONTACT)"
     r"[ \t]*[:\-][ \t]*"
-    r"([A-Z][A-Za-z'’\-]+(?:[ \t]+[A-Z][A-Za-z'’\-]+){0,4})"
+    r"([A-Z][A-Za-z'’\-]+(?:[ \t]+(?:[A-Z][A-Za-z'’\-]+|[sdSD]/[oO]|[aA]/[lLpP]|bin|binti|binte|bte))*)"
 )
 
-MALAY_NAME_RE = re.compile(
-    r"\b([A-Z][a-z]+(?:[ \t]+[A-Z][a-z]+){0,3}[ \t]+(?:bin|binti|binte|bte|Bin|Binti|Binte|Bte)[ \t]+[A-Z][a-z]+(?:[ \t]+[A-Z][a-z]+){0,2})\b"
+# Relationship names: Malay "bin"/"binti" and Indian "s/o", "d/o", "a/l", "a/p".
+RELATION_NAME_RE = re.compile(
+    rf"\b({NAME_WORD}(?:[ \t]+{NAME_WORD}){{0,3}}[ \t]+"
+    r"(?:[Bb]in|[Bb]inti|[Bb]inte|[Bb]te|BIN|BINTI|BINTE|BTE|[sdSD]/[oO]|[aA]/[lLpP])[ \t]+"
+    rf"{NAME_WORD}(?:[ \t]+{NAME_WORD}){{0,2}})(?![A-Za-z])"
 )
 
-CAPITALISED_NAME_RE = re.compile(
-    r"\b([A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,3})\b"
+# A run of capitalised words, later narrowed to the part that looks like a name.
+CAPITALISED_RUN_RE = re.compile(rf"(?<![A-Za-z]){NAME_WORD}(?:[ \t]+{NAME_WORD})*(?![A-Za-z])")
+# The same across one line break, used only where a long line has wrapped.
+WRAPPED_RUN_RE = re.compile(
+    rf"(?<![A-Za-z]){NAME_WORD}(?:[ \t]+{NAME_WORD})*[ \t]*\r?\n[ \t]*{NAME_WORD}(?:[ \t]+{NAME_WORD})*(?![A-Za-z])"
 )
+WRAPPED_LINE_LENGTH = 50
+MAX_NAME_WORDS = 5
+
+HONORIFICS = {"mr", "mrs", "ms", "miss", "mdm", "madam", "dr", "prof", "sir"}
+# Words that start a sentence or a greeting and are never part of the name.
+LEAD_WORDS = HONORIFICS | {
+    "dear", "hi", "hello", "contact", "please", "call", "email", "from", "to", "the", "and", "or",
+    "but", "by", "of", "on", "at", "in", "as", "for", "with", "when", "while", "if", "after", "before", "yesterday", "today", "tomorrow",
+    "regards", "sincerely", "thanks", "attention", "attn", "cc", "re", "subject", "signed", "name",
+}
+# Months that are also first names count as names only in front of a surname.
+MONTH_NAMES = {"april", "may", "june", "august"}
+
+# Chinese names, recognised only where the surrounding text makes them clear.
+HAN = r"\u3400-\u9fff"
+CHINESE_SURNAMES = (
+    "王李张張刘劉陈陳杨楊黄黃赵趙吴吳周徐孙孫马馬朱胡郭何高林罗羅郑鄭梁谢謝宋唐许許韩韓冯馮邓鄧曹彭曾肖蕭萧田董潘袁"
+    "蔡蒋蔣余于杜叶葉程魏苏蘇吕呂丁任卢盧姚沈钟鍾姜崔谭譚陆陸范汪廖石金韦韋贾賈夏付方白邹鄒孟熊秦邱江尹薛闫阎段"
+    "雷侯龙龍史陶黎贺賀顾顧毛郝龚龔邵万萬钱錢严嚴覃武戴莫孔向汤湯温溫康施洪傅纪紀符翁卓柯欧歐庄莊饶饒丘涂凌"
+)
+CHINESE_COMPOUND = "(?:欧阳|歐陽|司徒|上官|诸葛|諸葛|司马|司馬)"
+CHINESE_NAME = rf"(?:{CHINESE_COMPOUND}[{HAN}]{{1,2}}|[{CHINESE_SURNAMES}][{HAN}]{{1,2}})"
+CHINESE_LABELLED_RE = re.compile(
+    rf"(?:姓名|名字|联系人|聯絡人|申请人|申請人|患者|病人|客户|客戶|员工|員工)[ \t]*[:：]?[ \t]*({CHINESE_NAME})"
+)
+CHINESE_TITLED_RE = re.compile(
+    rf"({CHINESE_NAME}|[{CHINESE_SURNAMES}])(?=先生|女士|小姐|太太|医生|醫生|老师|老師|经理|經理)"
+)
+CHINESE_ALONE_RE = re.compile(rf"(?<![{HAN}])({CHINESE_NAME})(?![{HAN}])")
 
 ST_CHECK = "JZIHGFEDCBA"
 FG_CHECK = "XWUTRQPNMLK"
@@ -199,7 +243,8 @@ def nric_checksum_ok(value: str) -> bool:
         return letter == ST_CHECK[remainder]
     if prefix in "FG":
         return letter == FG_CHECK[remainder]
-    return letter == M_CHECK[remainder]
+    # The M series, in use since 2022, counts its letters from the other end.
+    return letter == M_CHECK[10 - remainder]
 
 
 def luhn_ok(value: str) -> bool:
@@ -233,17 +278,47 @@ def _add(spans: list[Span], text: str, start: int, end: int, pii_type: str) -> N
     spans.append(Span(start, end, pii_type, value, _context(text, start, end)))
 
 
-def _looks_like_name(tokens: list[str]) -> bool:
-    lowered = [token.lower().strip(".'’-") for token in tokens]
-    if any(token in stop_names() for token in lowered):
-        return False
-    if any(len(token) < 2 for token in lowered):
-        return False
-    given = given_names()
-    family = surnames()
-    if any(token in given or token in family for token in lowered):
+def _in_name_lists(word: str) -> bool:
+    lowered = word.lower()
+    if lowered in given_names() or lowered in surnames():
         return True
-    return False
+    return any(part in given_names() or part in surnames() for part in lowered.split("-"))
+
+
+def _name_parts(run: str) -> list[tuple[int, int]]:
+    """Narrow a run of capitalised words to the parts that look like names."""
+    words = [(m.group(0), m.start(), m.end()) for m in re.finditer(r"\S+", run)]
+    groups: list[list[tuple[str, int, int]]] = [[]]
+    for index, word in enumerate(words):
+        lowered = word[0].lower()
+        following = words[index + 1][0].lower() if index + 1 < len(words) else ""
+        month_as_name = lowered in MONTH_NAMES and following in surnames()
+        if lowered in LEAD_WORDS or (lowered in stop_names() and not month_as_name):
+            groups.append([])
+            continue
+        groups[-1].append(word)
+    parts: list[tuple[int, int]] = []
+    for group in groups:
+        if len(group) < 2:
+            continue
+        listed = [i for i, (word, _, _) in enumerate(group) if _in_name_lists(word)]
+        if not listed:
+            continue
+        if len(group) <= MAX_NAME_WORDS:
+            parts.append((group[0][1], group[-1][2]))
+            continue
+        # A long run is usually a heading in capitals. Keep the words around
+        # each listed name, so the name is still caught.
+        first, last = listed[0], listed[0]
+        for i in listed[1:] + [None]:
+            if i is not None and i - last <= 2:
+                last = i
+                continue
+            start, stop = max(0, first - 1), min(len(group), max(last + 2, first + 3))
+            parts.append((group[start][1], group[stop - 1][2]))
+            if i is not None:
+                first = last = i
+    return parts
 
 
 def detect(text: str) -> list[Span]:
@@ -256,8 +331,10 @@ def detect(text: str) -> list[Span]:
         _add(spans, text, match.start(), match.end(), "EMAIL")
 
     for match in NRIC_RE.finditer(text):
-        raw = match.group(0)
-        if nric_checksum_ok(raw):
+        _add(spans, text, match.start(), match.end(), "NRIC")
+
+    for match in NRIC_SPACED_RE.finditer(text):
+        if nric_checksum_ok(re.sub(r"[ \-]", "", match.group(0))):
             _add(spans, text, match.start(), match.end(), "NRIC")
 
     for match in PHONE_RE.finditer(text):
@@ -299,22 +376,27 @@ def detect(text: str) -> list[Span]:
     for match in LABELED_NAME_RE.finditer(text):
         _add(spans, text, match.start(1), match.end(1), "PERSON")
 
-    for match in MALAY_NAME_RE.finditer(text):
-        start, end = match.start(1), match.end(1)
-        value = text[start:end]
-        tokens = value.split()
-        while tokens and tokens[0].lower() in stop_names() | {"contact", "please", "dear", "from", "to"}:
-            skipped = value.lower().find(tokens[0].lower())
-            start += skipped + len(tokens[0])
-            while start < end and text[start].isspace():
-                start += 1
-            tokens = tokens[1:]
-        if tokens:
-            _add(spans, text, start, end, "PERSON")
+    for match in RELATION_NAME_RE.finditer(text):
+        start, end = match.span(1)
+        for word in re.finditer(r"\S+\s*", text[start:end]):
+            if word.group(0).strip().lower() not in stop_names() | LEAD_WORDS:
+                _add(spans, text, start + word.start(), end, "PERSON")
+                break
 
-    for match in CAPITALISED_NAME_RE.finditer(text):
-        tokens = match.group(1).split()
-        if _looks_like_name(tokens):
+    for match in CAPITALISED_RUN_RE.finditer(text):
+        for start, end in _name_parts(match.group(0)):
+            _add(spans, text, match.start() + start, match.start() + end, "PERSON")
+
+    for match in WRAPPED_RUN_RE.finditer(text):
+        line_break = text.index("\n", match.start())
+        line_start = text.rfind("\n", 0, match.start()) + 1
+        if line_break - line_start < WRAPPED_LINE_LENGTH:
+            continue
+        for start, end in _name_parts(match.group(0)):
+            _add(spans, text, match.start() + start, match.start() + end, "PERSON")
+
+    for pattern in (CHINESE_LABELLED_RE, CHINESE_TITLED_RE, CHINESE_ALONE_RE):
+        for match in pattern.finditer(text):
             _add(spans, text, match.start(1), match.end(1), "PERSON")
 
     return resolve_overlaps(spans)
@@ -340,15 +422,9 @@ def resolve_overlaps(spans: list[Span]) -> list[Span]:
     return chosen
 
 
-def find_literal(text: str, value: str, pii_type: str = "CUSTOM") -> list[Span]:
-    spans: list[Span] = []
-    if not value:
-        return spans
-    start = 0
-    while True:
-        index = text.find(value, start)
-        if index < 0:
-            break
-        spans.append(Span(index, index + len(value), pii_type, value, _context(text, index, index + len(value))))
-        start = index + max(1, len(value))
-    return spans
+def find_value(text: str, value: str, pii_type: str = "CUSTOM") -> list[Span]:
+    """Find a known value in every written form, such as full capitals."""
+    return [
+        Span(start, end, pii_type, text[start:end], _context(text, start, end))
+        for start, end in find_forms(text, value)
+    ]

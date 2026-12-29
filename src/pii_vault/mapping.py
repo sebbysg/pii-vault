@@ -21,9 +21,14 @@ from pii_vault.crypto import (
     is_encrypted_payload,
     require_passphrase,
 )
+from pii_vault.matching import canonical
 
 PLACEHOLDER_PREFIX = "[["
 PLACEHOLDER_SUFFIX = "]]"
+
+# Reviewer initials are replaced only where Word stores them, never in the body,
+# because initials such as "IT" or "SO" are also ordinary words.
+INITIALS_TYPE = "INITIALS"
 
 
 @dataclass
@@ -56,6 +61,7 @@ class MappingFile:
     entries: list[MappingEntry] = field(default_factory=list)
     removed_parts: list[RemovedPart] = field(default_factory=list)
     plaintext_warning: str = ""
+    restore_warnings: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return {
@@ -77,14 +83,37 @@ class MappingFile:
         return pairs
 
     def forward_pairs(self) -> list[tuple[str, str]]:
-        pairs = [(entry.original, entry.placeholder) for entry in self.entries]
+        """Pairs for document text. Reviewer initials are kept separate."""
+        pairs = [
+            (entry.original, entry.placeholder)
+            for entry in self.entries
+            if entry.type != INITIALS_TYPE
+        ]
         pairs.sort(key=lambda item: len(item[0]), reverse=True)
         return pairs
 
+    def initials_pairs(self) -> list[tuple[str, str]]:
+        return [
+            (entry.original, entry.placeholder)
+            for entry in self.entries
+            if entry.type == INITIALS_TYPE
+        ]
 
-def placeholder_for(pii_type: str, index: int, *, permanent: bool = False) -> str:
+
+def placeholder_for(
+    pii_type: str, index: int, *, form: int = 1, permanent: bool = False
+) -> str:
+    """Build a placeholder such as ``[[PERSON_1]]``.
+
+    A second written form of the same value, such as capitals, becomes
+    ``[[PERSON_1_2]]``: visibly the same person, and still exactly restorable.
+    """
+    if pii_type == INITIALS_TYPE:
+        # Word keeps reviewer initials in a short field, so the marker is short too.
+        return f"{PLACEHOLDER_PREFIX}{'MI' if permanent else 'I'}{index}{PLACEHOLDER_SUFFIX}"
     kind = f"MASK_{pii_type}" if permanent else pii_type
-    return f"{PLACEHOLDER_PREFIX}{kind}_{index}{PLACEHOLDER_SUFFIX}"
+    suffix = f"_{form}" if form > 1 else ""
+    return f"{PLACEHOLDER_PREFIX}{kind}_{index}{suffix}{PLACEHOLDER_SUFFIX}"
 
 
 def build_mapping(
@@ -100,15 +129,22 @@ def build_mapping(
         source_name=source_name,
         source_sha256=source_sha256,
     )
-    seen: dict[tuple[str, str], str] = {}
+    seen: set[tuple[bool, str]] = set()
     counters: dict[str, int] = {}
+    forms: dict[tuple[str, str], tuple[int, int]] = {}
     for pii_type, original in accepted:
-        key = (pii_type, original)
-        if key in seen or not original:
+        seen_key = (pii_type == INITIALS_TYPE, original)
+        if seen_key in seen or not original:
             continue
-        counters[pii_type] = counters.get(pii_type, 0) + 1
-        placeholder = placeholder_for(pii_type, counters[pii_type], permanent=permanent)
-        seen[key] = placeholder
+        seen.add(seen_key)
+        key = (pii_type, original if pii_type == INITIALS_TYPE else canonical(original))
+        if key in forms:
+            index, form = forms[key][0], forms[key][1] + 1
+        else:
+            counters[pii_type] = counters.get(pii_type, 0) + 1
+            index, form = counters[pii_type], 1
+        forms[key] = (index, form)
+        placeholder = placeholder_for(pii_type, index, form=form, permanent=permanent)
         mapping.entries.append(
             MappingEntry(placeholder=placeholder, original=original, type=pii_type)
         )
@@ -156,16 +192,6 @@ def load_mapping(path: str | Path, passphrase: str | None = None) -> MappingFile
         "Anyone who can read the file can recover the original values."
     )
     return mapping
-
-
-def apply_pairs(text: str, pairs: Iterable[tuple[str, str]]) -> str:
-    if not text:
-        return text
-    result = text
-    for original, replacement in pairs:
-        if original:
-            result = result.replace(original, replacement)
-    return result
 
 
 def mapping_is_encrypted(path: str | Path) -> bool:
