@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from conftest import TEST_PASSPHRASE
+from helpers import make_docx, run
 
 pytest.importorskip("PySide6")
 
@@ -13,7 +14,13 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
 
 from pii_vault.cli import build_parser, main
-from pii_vault.gui.window import COL_ACCEPT, COL_PLACEHOLDER, COL_VALUE, MainWindow
+from pii_vault.gui.window import (
+    COL_ACCEPT,
+    COL_PLACEHOLDER,
+    COL_VALUE,
+    ExportBlockedDialog,
+    MainWindow,
+)
 from pii_vault.maskmode import MASK_MESSAGE
 
 
@@ -202,3 +209,52 @@ def test_existing_cli_scan_still_works(samples_dir: Path, workdir: Path):
     review = workdir / "note.review.json"
     assert main(["scan", str(source), "-o", str(review)]) == 0
     assert review.exists()
+
+
+def _scan_picture_document(window: MainWindow, qapp, workdir: Path) -> Path:
+    source = make_docx(
+        workdir / "photo.docx",
+        f"<w:p>{run('Tan Wei Ming')}</w:p>",
+        {"word/media/image1.png": b"not a real picture"},
+    )
+    window.set_source_path(source)
+    window.start_scan()
+    wait_idle(window, qapp)
+    output = workdir / "photo.out.docx"
+    window.output_edit.setText(str(output))
+    window.map_edit.setText(str(workdir / "photo.map.json"))
+    window.passphrase_edit.setText(TEST_PASSPHRASE)
+    window.confirm_edit.setText(TEST_PASSPHRASE)
+    window.start_export()
+    wait_idle(window, qapp)
+    return output
+
+
+def test_gui_stopped_export_writes_nothing_when_declined(qapp, workdir: Path):
+    asked: list[list[str]] = []
+    window = MainWindow(confirm_blocked=lambda reasons: bool(asked.append(reasons)))
+    output = _scan_picture_document(window, qapp, workdir)
+    assert len(asked) == 1 and any("images" in reason for reason in asked[0])
+    assert not output.exists()
+    assert not (workdir / "photo.map.json").exists()
+    assert "Export stopped" in window.export_summary.toPlainText()
+    window.close()
+
+
+def test_gui_stopped_export_goes_ahead_when_confirmed(qapp, workdir: Path):
+    asked: list[list[str]] = []
+    window = MainWindow(confirm_blocked=lambda reasons: asked.append(reasons) or True)
+    output = _scan_picture_document(window, qapp, workdir)
+    assert len(asked) == 1
+    assert output.exists()
+    assert (workdir / "photo.map.json").exists()
+    assert "images" in window.export_summary.toPlainText()
+    window.close()
+
+
+def test_gui_stopped_export_dialog_defaults_to_going_back(qapp):
+    dialog = ExportBlockedDialog(["This document contains images."])
+    assert dialog.back_button.isDefault()
+    assert not dialog.export_button.isDefault()
+    assert "contains images" in dialog.reasons.toPlainText()
+    assert dialog.reasons.accessibleName()

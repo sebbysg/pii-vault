@@ -96,6 +96,44 @@ class PermanentMaskDialog(QDialog):
         self.resize(480, 180)
 
 
+class ExportBlockedDialog(QDialog):
+    """Ask a person to decide when personal data may remain in the export."""
+
+    def __init__(self, reasons: list[str], parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("exportBlockedDialog")
+        self.setWindowTitle("Export stopped: personal data may remain")
+        self.setModal(True)
+        layout = QVBoxLayout(self)
+        title = QLabel("Export stopped. No file was written, because personal data may remain.")
+        title.setWordWrap(True)
+        title.setStyleSheet("font-weight: 700; font-size: 15px;")
+        self.reasons = QPlainTextEdit("\n".join(f"{n}. {text}" for n, text in enumerate(reasons, 1)))
+        self.reasons.setObjectName("blockedReasons")
+        self.reasons.setAccessibleName("What to check before exporting")
+        self.reasons.setReadOnly(True)
+        self.reasons.setTabChangesFocus(True)
+        body = QLabel("Check the document for these points. Export only if you are satisfied.")
+        body.setWordWrap(True)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        self.back_button = QPushButton("Go back")
+        self.back_button.setObjectName("secondaryButton")
+        self.back_button.setDefault(True)
+        self.back_button.clicked.connect(self.reject)
+        self.export_button = QPushButton("Export anyway")
+        self.export_button.setObjectName("warnButton")
+        self.export_button.setAutoDefault(False)
+        self.export_button.clicked.connect(self.accept)
+        row.addWidget(self.back_button)
+        row.addWidget(self.export_button)
+        layout.addWidget(title)
+        layout.addWidget(self.reasons)
+        layout.addWidget(body)
+        layout.addLayout(row)
+        self.resize(560, 300)
+
+
 class DropArea(QFrame):
     fileDropped = Signal(str)
 
@@ -152,12 +190,15 @@ class DropArea(QFrame):
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, confirm_permanent=None) -> None:
+    def __init__(self, confirm_permanent=None, confirm_blocked=None) -> None:
         super().__init__()
         self.setWindowTitle("PII Vault")
         self.resize(1120, 820)
         self.setMinimumSize(920, 680)
         self._confirm_permanent = confirm_permanent
+        self._confirm_blocked = confirm_blocked
+        self._pending_export: tuple | None = None
+        self._blocked_reasons: list[str] | None = None
         self.busy = False
         self.source_path: Path | None = None
         self.session: ReviewSession | None = None
@@ -700,8 +741,7 @@ class MainWindow(QMainWindow):
                 self._show_export_summary("Choose a mapping file path.", ok=False)
                 return
             mapping_path = Path(mapping_text)
-        self._set_busy(True, "Exporting on this machine…")
-        worker = ExportWorker(
+        self._pending_export = (
             self.source_path,
             destination,
             mapping_path,
@@ -710,7 +750,37 @@ class MainWindow(QMainWindow):
             permanent,
             [],
         )
+        self._run_export(confirmed=False)
+
+    def _run_export(self, confirmed: bool) -> None:
+        self._set_busy(True, "Exporting on this machine…")
+        worker = ExportWorker(*self._pending_export, confirmed=confirmed)
+        worker.blocked.connect(self._on_export_blocked)
         self._start_worker(worker, worker.run, self._on_export_finished, self._on_export_failed)
+
+    def _on_export_blocked(self, reasons: list[str]) -> None:
+        # The question waits until this worker's thread has ended. The window
+        # stays busy, so nobody can change the review list in between.
+        self._blocked_reasons = list(reasons)
+
+    def confirm_blocked_export(self, reasons: list[str]) -> bool:
+        if self._confirm_blocked is not None:
+            return bool(self._confirm_blocked(reasons))
+        return ExportBlockedDialog(reasons, self).exec() == QDialog.DialogCode.Accepted
+
+    def _decide_blocked_export(self) -> None:
+        reasons, self._blocked_reasons = self._blocked_reasons, None
+        if self.confirm_blocked_export(reasons):
+            self._run_export(confirmed=True)
+            return
+        self._pending_export = None
+        self._show_export_summary(
+            "Export stopped. No file was written, because personal data may remain:\n"
+            + "\n".join(f"- {reason}" for reason in reasons),
+            ok=False,
+        )
+        self.scan_status.setText("Export stopped.")
+        self._set_busy(False)
 
     def _sync_accepted_from_table(self) -> None:
         if self.session is None:
@@ -726,6 +796,7 @@ class MainWindow(QMainWindow):
                 item.accepted = cell.checkState() == Qt.CheckState.Checked
 
     def _on_export_finished(self, destination: Path, mapping_path: Path | None, mapping) -> None:
+        self._pending_export = None
         lines = [f"Wrote {destination}"]
         if mapping is None:
             lines.append("Permanent-mask export complete. The originals cannot be restored.")
@@ -756,6 +827,7 @@ class MainWindow(QMainWindow):
         self._set_busy(False)
 
     def _on_export_failed(self, message: str) -> None:
+        self._pending_export = None
         self._show_export_summary(f"Export failed. {message}", ok=False)
         self._set_busy(False)
 
@@ -829,8 +901,7 @@ class MainWindow(QMainWindow):
         if mapping.plaintext_warning:
             lines.append(mapping.plaintext_warning)
         lines.append(f"Wrote {destination}")
-        for part in mapping.removed_parts:
-            lines.append(f"Restored removed item: {part.name}")
+        lines.extend(mapping.restore_warnings)
         self._show_restore_message("\n".join(lines), ok=True, error=False)
         self._set_busy(False)
 
@@ -854,6 +925,8 @@ class MainWindow(QMainWindow):
         worker.failed.connect(on_failed)
         worker.finished.connect(thread.quit)
         worker.failed.connect(thread.quit)
+        if isinstance(worker, ExportWorker):
+            worker.blocked.connect(thread.quit)
         thread.finished.connect(worker.deleteLater)
         thread.finished.connect(thread.deleteLater)
         thread.finished.connect(self._clear_worker)
@@ -864,3 +937,5 @@ class MainWindow(QMainWindow):
     def _clear_worker(self) -> None:
         self._thread = None
         self._worker = None
+        if self._blocked_reasons is not None:
+            self._decide_blocked_export()

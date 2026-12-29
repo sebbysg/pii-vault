@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from pii_vault.documents.base import DocumentBundle, TextChunk
-from pii_vault.mapping import apply_pairs
+from pii_vault.matching import apply_pairs
 
 
 def read_text_file(path: Path) -> str:

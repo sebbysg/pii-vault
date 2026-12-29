@@ -6,7 +6,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from pii_vault.engine import add_missed_item, export_file, restore_file, scan_file
+from pii_vault.engine import ExportBlocked, add_missed_item, export_file, restore_file, scan_file
 from pii_vault.passphrase import resolve_passphrase
 from pii_vault.review import load_review, save_review
 from pii_vault.server import serve
@@ -33,6 +33,22 @@ def _default_map_path(source: Path) -> Path:
 def _default_restore_path(source: Path) -> Path:
     stem = source.stem.replace(".pseudonymised", "")
     return source.with_name(f"{stem}.restored{source.suffix}")
+
+
+def _export_after_check(args: argparse.Namespace, *export_args, mode: str):
+    """Export, and let a person decide when personal data may remain."""
+    try:
+        return export_file(*export_args, mode=mode, confirmed=args.export_anyway)
+    except ExportBlocked as blocked:
+        if not sys.stdin.isatty():
+            raise
+        print("Export stopped, because personal data may remain:")
+        for reason in blocked.reasons:
+            print(f"  - {reason}")
+        answer = input("Type 'export anyway' if you have checked this, or press Enter to stop: ")
+        if answer.strip().lower() != "export anyway":
+            raise
+    return export_file(*export_args, mode=mode, confirmed=True)
 
 
 def cmd_scan(args: argparse.Namespace) -> int:
@@ -78,7 +94,8 @@ def cmd_export(args: argparse.Namespace) -> int:
                 item.accepted = False
     destination = Path(args.out) if args.out else _default_output_path(source, permanent)
     mapping_path = None if permanent else (Path(args.map) if args.map else _default_map_path(source))
-    mapping = export_file(
+    mapping = _export_after_check(
+        args,
         source,
         destination,
         mapping_path,
@@ -114,9 +131,9 @@ def cmd_restore(args: argparse.Namespace) -> int:
     mapping = restore_file(source, destination, args.map, passphrase)
     if mapping.plaintext_warning:
         print(f"Warning: {mapping.plaintext_warning}")
+    for warning in mapping.restore_warnings:
+        print(f"Note: {warning}")
     print(f"Wrote {destination}")
-    for part in mapping.removed_parts:
-        print(f"Restored removed item: {part.name}")
     return 0
 
 
@@ -143,7 +160,8 @@ def cmd_pseudonymise(args: argparse.Namespace) -> int:
         print("Permanent-mask mode cannot be undone. No mapping file will be written.")
     destination = Path(args.out) if args.out else _default_output_path(source, permanent)
     mapping_path = None if permanent else (Path(args.map) if args.map else _default_map_path(source))
-    mapping = export_file(
+    mapping = _export_after_check(
+        args,
         source,
         destination,
         mapping_path,
@@ -164,6 +182,14 @@ def cmd_pseudonymise(args: argparse.Namespace) -> int:
 def cmd_serve(args: argparse.Namespace) -> int:
     serve(host=args.host, port=args.port, open_browser=not args.no_browser)
     return 0
+
+
+def _add_export_anyway(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--export-anyway",
+        action="store_true",
+        help="Write the file even if personal data may remain. Use only after a person has checked it",
+    )
 
 
 def cmd_gui(args: argparse.Namespace) -> int:
@@ -201,6 +227,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Permanently mask accepted values and write no mapping file",
     )
+    _add_export_anyway(export)
     export.set_defaults(func=cmd_export)
 
     restore = sub.add_parser("restore", help="Restore original values from a local mapping file.")
@@ -216,6 +243,7 @@ def build_parser() -> argparse.ArgumentParser:
     pseudo.add_argument("--map")
     pseudo.add_argument("--yes", action="store_true")
     pseudo.add_argument("--permanent", action="store_true")
+    _add_export_anyway(pseudo)
     pseudo.set_defaults(func=cmd_pseudonymise)
 
     serve_cmd = sub.add_parser("serve", help="Open the local review interface on 127.0.0.1.")
@@ -243,6 +271,12 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     try:
         return args.func(args)
+    except ExportBlocked as exc:
+        print("Error: export stopped. No file was written, because personal data may remain:", file=sys.stderr)
+        for reason in exc.reasons:
+            print(f"  - {reason}", file=sys.stderr)
+        print("Check the document. Then repeat the command with --export-anyway.", file=sys.stderr)
+        return 3
     except Exception as exc:  # noqa: BLE001 - CLI surface
         print(f"Error: {exc}", file=sys.stderr)
         return 1

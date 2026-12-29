@@ -37,6 +37,8 @@ class ReviewSession:
     warnings: list[str] = field(default_factory=list)
     detections: list[Detection] = field(default_factory=list)
     plaintext_warning: str = ""
+    # Reasons the last export had to be confirmed by a person.
+    export_reasons: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return {

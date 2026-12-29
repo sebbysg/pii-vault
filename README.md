@@ -8,10 +8,10 @@ All processing stays on your machine. The tool makes no network calls, uses no c
 
 ## What it tries to detect
 
-- Names, including common Singapore and international name patterns
+- Names, including common Singapore and international name patterns, names in full capitals, `s/o` and `binti` names, and Chinese names that stand alone or beside a title such as 先生
 - Email addresses
 - Phone numbers, including Singapore `+65` and 8-digit numbers
-- NRIC/FIN values that match the official format and checksum
+- NRIC/FIN values in the S, T, F, G, and M series, including ones with a mistyped check letter
 - Street addresses, unit numbers, and Singapore postal codes
 - Dates of birth when they are labelled
 - Bank account numbers when they are labelled
@@ -21,17 +21,20 @@ It also looks in places personal data often hides:
 
 - Word headers, footers, comments, footnotes, endnotes, tracked changes, hyperlinks, and document metadata
 - Word reviewer identities in attributes such as `w:author` and `w:initials`, and in `word/people.xml`
-- PDF page text, metadata, annotations, annotation authors, and form field values
+- Word charts, diagrams, and picture descriptions
+- PDF page text, metadata, annotations and the text drawn in them, annotation authors, link addresses, bookmarks, and form field values
 - Embedded `.txt`, `.docx`, and `.pdf` attachments or Word objects, which are scanned and pseudonymised with the same placeholders
 
 ## Hidden identities and embedded files
 
-Reviewer names stored only as XML attributes are shown in the review step and replaced with the same placeholders used in the document body. Restore puts those identities back.
+Reviewer names stored only as XML attributes are shown in the review step and replaced with the same placeholders used in the document body. Reviewer initials get their own short placeholder, such as `[[I1]]`, and are replaced only where Word stores them. Restore puts those identities back.
+
+Two things are left out of every export and are not restored: the small first-page picture that Word can keep in a file, and PDF comments that have a file attached.
 
 Embedded files are handled as follows:
 
 - If the embedded file is `.txt`, `.docx`, or `.pdf`, PII Vault scans it, shows detections in review, and writes a pseudonymised copy into the export.
-- If the embedded file cannot be processed safely, such as a `.bin` OLE object or another unknown attachment, it is removed from the exported document. The scan and export warnings name the removed file.
+- If the embedded file cannot be processed safely, such as a `.bin` OLE object or another unknown attachment, it is removed from the exported document. Where a Word page still points to it, an empty object stays so that the file opens. The scan and export warnings name the removed file.
 - In reversible mode, removed files are stored inside the encrypted mapping file so restore can put them back.
 - In permanent-mask mode, removed files cannot be restored.
 
@@ -44,7 +47,20 @@ Permanent-mask mode uses markers such as `[[MASK_PERSON_1]]`, so the same origin
 - Command line: add `--permanent` to `export` or `pseudonymise`.
 - Desktop GUI and local browser UI: tick **Permanent mask (cannot be undone)** and confirm the warning.
 
-After every export, PII Vault rescans the exported document. If any accepted original value is still present, it warns how many accepted values remain. The warning does not repeat those values.
+The same value written another way, such as `TAN WEI MING` for `Tan Wei Ming`, gets a numbered form of the same placeholder: `[[PERSON_1]]` and `[[PERSON_1_2]]`. Both forms appear in the review list, and restore returns each one exactly.
+
+## When an export stops
+
+Before it writes anything, PII Vault rescans the finished document, including hidden parts and PDF objects that no page uses. The export stops, and no file is written, if:
+
+- an accepted original value is still present. The message says how many, without repeating them.
+- the document has something PII Vault cannot read, such as pictures, scanned pages, or damaged parts.
+
+A person then decides. Check the document, and export again only if you are satisfied.
+
+- Desktop GUI: read the list, then choose **Export anyway** or **Go back**.
+- Local browser UI: tick **I have checked these points and want to export anyway**. Any change to your choices clears the tick.
+- Command line: type `export anyway` when asked. In a script the command ends with exit code 3, and `--export-anyway` repeats it after a person has checked.
 
 ## Mapping and review files
 
@@ -60,13 +76,15 @@ New mapping files and CLI review files are encrypted with a passphrase you choos
 Check these before you rely on an export:
 
 - Detection is heuristic. False positives and missed items are both possible. Use the review step.
-- Images, scanned PDFs, thumbnails, and handwriting are not read. There is no OCR.
+- Images, scanned PDFs, and handwriting are not read. There is no OCR, so an export with pictures waits for your confirmation.
 - Embedded files that are not `.txt`, `.docx`, or `.pdf` are removed from the export rather than rewritten.
 - Password-protected PDFs are rejected.
 - Unusual name orders, initials-only names, and names missing from the bundled lists may be missed unless they appear as document identities or you add them in review.
+- A later mention of only part of a name, such as "Wei Ming" after "Tan Wei Ming", is not linked to the full name. Add it in review.
+- Chinese names inside a Chinese sentence are found only beside a label or title.
 - Unlabelled dates, unlabelled account numbers, and free-text descriptions of a person can be missed.
-- Word replacement keeps paragraphs, tables, headers, and comments, but text that was split across styled runs is written back into the first run of that paragraph.
-- Some PDFs cannot be rewritten in place. In that case PII Vault writes a simplified text PDF and says so. Visual layout may change.
+- Word replacement keeps paragraphs, tables, headers, comments, and formatting. A placeholder takes the formatting of the first letter it replaces.
+- Some PDFs cannot be rewritten in place. In that case PII Vault writes a simplified text PDF and says so. Visual layout may change, and letters outside the Latin alphabet, such as Chinese characters, are lost from that PDF. The app warns you when this happens.
 - The mapping file contains the original personal data. Anyone with that file and the passphrase can reverse the placeholders.
 
 ## Install on Windows
@@ -139,7 +157,7 @@ pii-vault gui
 pii-vault serve
 ```
 
-`scan` writes an encrypted review file and prints the detections. Use the desktop GUI or the local browser UI to accept or reject items, or pass `--reject` and `--add` on export. `--yes` accepts every detection without review and is meant for tests, not for documents you will share.
+`scan` writes an encrypted review file and prints the detections. Use the desktop GUI or the local browser UI to accept or reject items, or pass `--reject` and `--add` on export. `--yes` accepts every detection without review and is meant for tests, not for documents you will share. It does not skip the check in "When an export stops".
 
 ## Review, export, restore
 

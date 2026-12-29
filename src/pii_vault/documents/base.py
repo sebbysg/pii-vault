@@ -19,6 +19,8 @@ class DocumentBundle:
     format: str
     chunks: list[TextChunk] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    # Content that cannot be read, so nobody can rule out personal data in it.
+    unverified: list[str] = field(default_factory=list)
 
     def combined_text(self) -> str:
         return "\n".join(chunk.text for chunk in self.chunks if chunk.text)
@@ -52,6 +54,7 @@ def write_document(
     pairs: list[tuple[str, str]],
     removed_parts=None,
     restoring: bool = False,
+    initials_pairs: list[tuple[str, str]] | None = None,
 ) -> list[str]:
     target = Path(source)
     suffix = suffix_of(target)
@@ -62,11 +65,25 @@ def write_document(
     if suffix == ".docx":
         from pii_vault.documents.docx_io import write_docx
 
-        return write_docx(target, Path(destination), pairs, removed_parts=removed_parts, restoring=restoring)
+        return write_docx(
+            target,
+            Path(destination),
+            pairs,
+            removed_parts=removed_parts,
+            restoring=restoring,
+            initials_pairs=initials_pairs,
+        )
     if suffix == ".pdf":
         from pii_vault.documents.pdf_io import write_pdf
 
-        return write_pdf(target, Path(destination), pairs, removed_parts=removed_parts, restoring=restoring)
+        return write_pdf(
+            target,
+            Path(destination),
+            pairs,
+            removed_parts=removed_parts,
+            restoring=restoring,
+            initials_pairs=initials_pairs,
+        )
     raise ValueError(f"Unsupported file type: {suffix or '(none)'}.")
 
 

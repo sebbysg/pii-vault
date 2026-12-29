@@ -114,6 +114,12 @@
       <p class="warnbox">Permanent-mask mode replaces personal data with consistent markers and writes no mapping file. It cannot be reversed. Reversible pseudonymisation is the default.</p>
       <label for="exportPass" style="margin-top:12px">Passphrase for the mapping file</label>
       <input id="exportPass" type="password" autocomplete="new-password" placeholder="Required unless permanent mask is selected.">
+      <div id="blockedPanel" class="warnbox hidden" role="alert" style="margin-top:12px">
+        <h3 id="blockedTitle" tabindex="-1" style="margin-top:0">Export stopped: personal data may remain</h3>
+        <p>No file was written. Check the document for the following:</p>
+        <ul id="blockedReasons"></ul>
+        <label><input id="confirmExport" type="checkbox"> I have checked these points and want to export anyway</label>
+      </div>
       <div class="row">
         <button id="exportBtn" class="warn">Export document</button>
       </div>
@@ -159,8 +165,25 @@
       body.querySelectorAll("input[type=checkbox]").forEach((box) => {
         box.addEventListener("change", () => {
           detections[Number(box.dataset.index)].accepted = box.checked;
+          clearBlocked();
         });
       });
+    }
+
+    // Any change to the choices makes an earlier confirmation out of date.
+    function clearBlocked() {
+      if (!$("blockedPanel").classList.contains("hidden")) $("exportStatus").textContent = "";
+      $("blockedPanel").classList.add("hidden");
+      $("blockedReasons").innerHTML = "";
+      $("confirmExport").checked = false;
+    }
+
+    function showBlocked(reasons) {
+      $("blockedReasons").innerHTML = reasons.map((reason) => `<li>${escapeHtml(reason)}</li>`).join("");
+      $("confirmExport").checked = false;
+      $("blockedPanel").classList.remove("hidden");
+      $("exportStatus").textContent = "Export stopped. Tick the confirmation above, then export again.";
+      $("blockedTitle").focus();
     }
 
     function escapeHtml(value) {
@@ -193,6 +216,7 @@
       $("scanStatus").textContent = `Found ${detections.length} unique item(s) in ${data.source_name}.`;
       $("exportStatus").textContent = "";
       $("downloadLinks").innerHTML = "";
+      clearBlocked();
       renderDetections();
       } catch (err) {
         $("scanStatus").textContent = "Scan failed. " + err;
@@ -212,6 +236,7 @@
         source: "manual",
       });
       $("missedValue").value = "";
+      clearBlocked();
       renderDetections();
     });
 
@@ -236,19 +261,24 @@
       const response = await fetch("/api/export", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ session_id: sessionId, detections, missed, passphrase, permanent }),
+        body: JSON.stringify({ session_id: sessionId, detections, missed, passphrase, permanent, confirmed: $("confirmExport").checked }),
       });
       const data = await response.json();
+      if (data.blocked) {
+        showBlocked(data.blocked);
+        return;
+      }
       if (!response.ok) {
         $("exportStatus").textContent = data.error || "Export failed.";
         return;
       }
+      clearBlocked();
       const rejected = detections.filter((item) => !item.accepted).length;
       const remain = rejected ? ` ${rejected} rejected item(s) remain in the exported document.` : "";
       const modeNote = data.permanent
         ? " Permanent-mask mode cannot be undone."
         : " Keep the mapping file private.";
-      const leakNote = (data.warnings || []).filter((w) => w.startsWith("After export,")).map((w) => `<p class="warnbox">${escapeHtml(w)}</p>`).join("");
+      const leakNote = (data.warnings || []).map((w) => `<p class="warnbox">${escapeHtml(w)}</p>`).join("");
       $("exportStatus").innerHTML = `<span class="ok">Export complete.</span>${modeNote} Check the exported document before sharing.${remain}${leakNote}`;
       $("downloadLinks").innerHTML = data.permanent
         ? `<a href="/api/download?session=${sessionId}&kind=document">Download ${escapeHtml(data.document_name)}</a><br>
@@ -281,7 +311,7 @@
         $("restoreStatus").textContent = data.error || "Restore failed.";
         return;
       }
-      const warning = data.warning ? `<p class="warnbox">${escapeHtml(data.warning)}</p>` : "";
+      const warning = [data.warning, ...(data.notes || [])].filter(Boolean).map((w) => `<p class="warnbox">${escapeHtml(w)}</p>`).join("");
       $("restoreStatus").innerHTML = `${warning}<a href="/api/download?session=${data.session_id}&kind=document">Download ${escapeHtml(data.document_name)}</a>`;
       } catch (err) {
         $("restoreStatus").textContent = "Restore failed. " + err;
