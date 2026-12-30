@@ -9,10 +9,12 @@ All processing stays on your machine. The tool makes no network calls, uses no c
 ## What it tries to detect
 
 - Names, including common Singapore and international name patterns, names in full capitals, `s/o` and `binti` names, and Chinese names that stand alone or beside a title such as 先生
+- Names shown by the words around them, whatever the name: a greeting, a sign-off, a role such as "his wife", an attendance list, a chat sender, or "My name is"
+- Part of a name, such as "Vikram" after "Vikram Desai". It gets a numbered form of the same placeholder, unless two people share it
 - Email addresses
 - Phone numbers, including Singapore `+65` and 8-digit numbers
 - NRIC/FIN values in the S, T, F, G, and M series, including ones with a mistyped check letter
-- Street addresses, unit numbers, and Singapore postal codes
+- Whole Singapore addresses, from the block or house number to the postal code, and unit numbers and postal codes by themselves
 - Dates of birth when they are labelled
 - Bank account numbers when they are labelled
 - Other structured identifiers such as payment card numbers, IBANs, and labelled passport numbers
@@ -79,8 +81,8 @@ Check these before you rely on an export:
 - Images, scanned PDFs, and handwriting are not read. There is no OCR, so an export with pictures waits for your confirmation.
 - Embedded files that are not `.txt`, `.docx`, or `.pdf` are removed from the export rather than rewritten.
 - Password-protected PDFs are rejected.
-- Unusual name orders, initials-only names, and names missing from the bundled lists may be missed unless they appear as document identities or you add them in review.
-- A later mention of only part of a name, such as "Wei Ming" after "Tan Wei Ming", is not linked to the full name. Add it in review.
+- A name missing from the bundled lists is found only where the words around it show that it is a name. Many names in ordinary sentences are missed, and names from outside Singapore most of all. See "How much it catches".
+- A short surname by itself, such as "Tan" after "Tan Wei Ming", is not linked to the full name, because it is too common. Add it in review.
 - Chinese names inside a Chinese sentence are found only beside a label or title.
 - Unlabelled dates, unlabelled account numbers, and free-text descriptions of a person can be missed.
 - Word replacement keeps paragraphs, tables, headers, comments, and formatting. A placeholder takes the formatting of the first letter it replaces.
@@ -169,6 +171,24 @@ pii-vault serve
 
 Keep the mapping file and passphrase local. Do not send them to an AI assistant or attach them to the shared document.
 
+### If the AI changed the placeholders
+
+Restore accepts small changes to a placeholder, such as `[PERSON_1]`, `PERSON_1`, `[[Person_1]]`, or `\[\[PERSON\_1\]\]`. It leaves ordinary words such as "Person 1" alone. After a restore, the tool says how many placeholders it recognised in another spelling, how many no longer appear, and which ones the mapping file does not have. Read those notes, because an AI can also drop or invent a placeholder.
+
+## How much it catches
+
+Measured on 30 Dec 2026 with made-up text only. A detail counts as caught only when all of it is replaced.
+
+| Test text | Details | Before | Now |
+| --- | --- | --- | --- |
+| Singapore-style documents used to write the rules | 93 | 56% | 90% |
+| Singapore-style documents set aside while writing the rules | 82 | 59% | 98% |
+| Names in sentences from another project, not looked at beforehand | 432 | 13% | 22% |
+
+The last row is the fairest, because the first two sets and the rules have the same author. It uses half of the sentences in Microsoft's `presidio-research` data set, whose names are mostly European and American. After those sentences had been read, more rules were added, and the same half scored 29%. That figure is not a fair test, since the rules came after the reading.
+
+So expect most Singapore names in letters, forms, and minutes to be found, and many other names to be missed. The review step is where a person catches the rest.
+
 ## Tests
 
 ```bat
@@ -177,6 +197,8 @@ pytest -q
 ```
 
 Tests use synthetic documents only. They supply the passphrase through `PII_VAULT_PASSPHRASE`. Desktop GUI tests run headlessly with `QT_QPA_PLATFORM=offscreen`.
+
+`tests/test_accuracy.py` fails when a change makes detection worse on the labelled documents in `tests/accuracy`. Run `python scripts/accuracy.py --details` to see what is missed.
 
 ## Licence and data
 

@@ -1,0 +1,4 @@
+Delivery instructions
+Recipient: Ah Huat Seafood c/o Mr «PERSON|Sim»
+Drop at «ADDRESS|29 Jalan Kelulut». If nobody is home, leave it with the neighbour, Auntie «PERSON|Rokiah», at «ADDRESS|31 Jalan Kelulut».
+Driver «PERSON|Suresh» will call «PHONE|+65 6123 4567» on arrival.

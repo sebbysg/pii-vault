@@ -31,7 +31,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from pii_vault.engine import add_missed_item, refresh_manual_counts
+from pii_vault.engine import add_missed_item, preview_placeholders, refresh_manual_counts
 from pii_vault.gui.paths import (
     default_map_path,
     default_output_path,
@@ -39,7 +39,6 @@ from pii_vault.gui.paths import (
     is_supported_document,
 )
 from pii_vault.gui.workers import ExportWorker, RestoreWorker, ScanWorker
-from pii_vault.mapping import build_mapping
 from pii_vault.maskmode import is_permanently_masked
 from pii_vault.review import ReviewSession
 
@@ -569,9 +568,7 @@ class MainWindow(QMainWindow):
     def _placeholder_map(self) -> dict[tuple[str, str], str]:
         if self.session is None:
             return {}
-        accepted = [(item.type, item.value) for item in self.session.accepted_items()]
-        mapping = build_mapping(accepted, permanent=self.permanent_check.isChecked())
-        return {(entry.type, entry.original): entry.placeholder for entry in mapping.entries}
+        return preview_placeholders(self.session, self.permanent_check.isChecked())
 
     def _populate_table(self) -> None:
         self.table.blockSignals(True)

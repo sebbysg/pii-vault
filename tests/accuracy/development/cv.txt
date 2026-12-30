@@ -1,0 +1,4 @@
+«PERSON|Khairunnisa Rosli»
+«EMAIL|k.rosli+jobs@example.sg» | «PHONE|(+65) 9876-5432» | «OTHER|linkedin.com/in/khairunnisa-rosli-demo»
+Data analyst with six years at a shipping firm. Referees: «PERSON|Tobias Lindqvist» (manager) and «PERSON|Hsu Wai Yan».
+Singaporean, born «DOB|2 November 1994». Postal code «POSTAL|730412».

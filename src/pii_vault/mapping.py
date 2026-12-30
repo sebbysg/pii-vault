@@ -21,7 +21,7 @@ from pii_vault.crypto import (
     is_encrypted_payload,
     require_passphrase,
 )
-from pii_vault.matching import canonical
+from pii_vault.matching import PlaceholderPairs, canonical, find_tokens, placeholder_kind
 
 PLACEHOLDER_PREFIX = "[["
 PLACEHOLDER_SUFFIX = "]]"
@@ -77,10 +77,32 @@ class MappingFile:
             "removed_parts": [asdict(part) for part in self.removed_parts],
         }
 
-    def reverse_pairs(self) -> list[tuple[str, str]]:
-        pairs = [(entry.placeholder, entry.original) for entry in self.entries]
-        pairs.sort(key=lambda item: len(item[0]), reverse=True)
-        return pairs
+    def reverse_pairs(self) -> PlaceholderPairs:
+        return PlaceholderPairs((entry.placeholder, entry.original) for entry in self.entries)
+
+    def placeholder_notes(self, text: str) -> list[str]:
+        """Say what a person should know about the placeholders in a document."""
+        known = {entry.placeholder.upper(): entry.placeholder for entry in self.entries}
+        kinds = {placeholder_kind(placeholder) for placeholder in known}
+        tokens = find_tokens(text, kinds)
+        changed = [t for t in tokens if t.placeholder in known and t.text != known[t.placeholder]]
+        unknown = sorted({t.placeholder for t in tokens if t.placeholder not in known})
+        absent = sorted(set(known) - {t.placeholder for t in tokens})
+        notes: list[str] = []
+        if changed:
+            notes.append(f"Recognised {len(changed)} placeholder(s) that had been changed, and restored them.")
+        if unknown:
+            notes.append(
+                "Left these placeholders as they are, because the mapping file does not have them: "
+                + ", ".join(unknown[:10])
+                + (f" and {len(unknown) - 10} more." if len(unknown) > 10 else ".")
+            )
+        if absent:
+            notes.append(
+                f"{len(absent)} of {len(known)} placeholders do not appear in this document. "
+                "That is normal if the text was shortened. If not, look for names that were reworded."
+            )
+        return notes
 
     def forward_pairs(self) -> list[tuple[str, str]]:
         """Pairs for document text. Reviewer initials are kept separate."""
@@ -116,14 +138,28 @@ def placeholder_for(
     return f"{PLACEHOLDER_PREFIX}{kind}_{index}{suffix}{PLACEHOLDER_SUFFIX}"
 
 
+def _is_taken(placeholder: str, taken: set[tuple[str, ...]]) -> bool:
+    parts = tuple(placeholder.strip("[]").upper().split("_"))
+    return any(item[: len(parts)] == parts for item in taken)
+
+
 def build_mapping(
     accepted: Iterable[tuple[str, str]],
     *,
     source_name: str = "",
     source_sha256: str = "",
     permanent: bool = False,
+    same_as: dict[str, str] | None = None,
+    reserved: Iterable[str] = (),
 ) -> MappingFile:
-    """Build a consistent mapping from (type, original value) pairs."""
+    """Build a consistent mapping from (type, original value) pairs.
+
+    ``same_as`` says which full value a short one stands for, so "Vikram" and
+    "Vikram Desai" share a number. ``reserved`` lists placeholders that the
+    document already contains, whose numbers must not be used again.
+    """
+    same_as = same_as or {}
+    taken = {tuple(item.strip("[]").upper().split("_")) for item in reserved}
     mapping = MappingFile(
         created=datetime.now(timezone.utc).isoformat(),
         source_name=source_name,
@@ -137,11 +173,14 @@ def build_mapping(
         if seen_key in seen or not original:
             continue
         seen.add(seen_key)
-        key = (pii_type, original if pii_type == INITIALS_TYPE else canonical(original))
+        full = same_as.get(original, original)
+        key = (pii_type, original if pii_type == INITIALS_TYPE else canonical(full))
         if key in forms:
             index, form = forms[key][0], forms[key][1] + 1
         else:
             counters[pii_type] = counters.get(pii_type, 0) + 1
+            while _is_taken(placeholder_for(pii_type, counters[pii_type], permanent=permanent), taken):
+                counters[pii_type] += 1
             index, form = counters[pii_type], 1
         forms[key] = (index, form)
         placeholder = placeholder_for(pii_type, index, form=form, permanent=permanent)

@@ -7,6 +7,7 @@ rules, so a value one step knows about cannot be overlooked by the next.
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from functools import lru_cache
 from typing import Iterable
 
@@ -80,6 +81,75 @@ def _replacer(originals: tuple[str, ...]) -> re.Pattern[str]:
     return re.compile("|".join(_bounded(re.escape(item), item) for item in ordered))
 
 
+class PlaceholderPairs(list):
+    """(placeholder, original) pairs, for restoring a document.
+
+    An assistant often changes a placeholder a little: ``[PERSON_1]``,
+    ``PERSON_1``, or ``\\[\\[PERSON\\_1\\]\\]``. These pairs still match it.
+    """
+
+
+# The words used in placeholders, apart from the short [[I1]] for initials.
+PLACEHOLDER_KINDS = (
+    "PERSON", "EMAIL", "PHONE", "NRIC", "ADDRESS", "POSTAL", "DOB", "ACCOUNT",
+    "PASSPORT", "CREDIT_CARD", "IBAN", "CUSTOM",
+)  # fmt: skip
+_OPEN = r"\\?[\[{<\u3010\uff3b]"
+_CLOSE = r"\\?[\]}>\u3011\uff3d]"
+_JOIN = r"\\?[_ \-]"
+
+
+@lru_cache(maxsize=64)
+def _token_pattern(kinds: tuple[str, ...]) -> re.Pattern[str]:
+    ordered = sorted({kind.upper() for kind in kinds}, key=len, reverse=True)
+    kind = "|".join(re.escape(item).replace("_", r"\\?[_ ]") for item in ordered)
+    return re.compile(
+        rf"(?P<open>(?:{_OPEN}\s?){{1,2}})?"
+        rf"(?:(?<![A-Za-z0-9_])(?P<name>(?:MASK{_JOIN})?(?:{kind}){_JOIN}\d+(?:\\?[_\-]\d+)?)"
+        r"|(?P<initials>M?I\d+))"
+        rf"(?![A-Za-z0-9]|\\?_\d)(?P<close>(?:\s?{_CLOSE}){{1,2}})?",
+        re.IGNORECASE,
+    )
+
+
+def placeholder_kind(placeholder: str) -> str:
+    """``[[MASK_PERSON_1_2]]`` is a ``PERSON``."""
+    return re.sub(r"^MASK_|_\d+(?:_\d+)?$", "", placeholder.strip("[]"), flags=re.IGNORECASE)
+
+
+@dataclass(frozen=True)
+class Token:
+    """Something in a text that reads as a placeholder."""
+
+    start: int
+    end: int
+    placeholder: str
+    text: str
+
+
+def find_tokens(text: str, kinds: Iterable[str] = ()) -> list[Token]:
+    """Find placeholders, including ones that were changed a little.
+
+    ``kinds`` adds types that a person made up, such as ``PROJECT``.
+    """
+    tokens: list[Token] = []
+    for match in _token_pattern((*PLACEHOLDER_KINDS, *sorted(set(kinds)))).finditer(text):
+        core = match.group("name") or match.group("initials")
+        bracketed = bool(match.group("open") and match.group("close"))
+        plain = re.sub(r"\\?[_ \-]", "_", core).upper()
+        # Without brackets, only the exact capitals and underscores count.
+        # "Person 1" and "account-2" are ordinary words.
+        if not bracketed and (match.group("initials") or core.replace("\\", "") != plain):
+            continue
+        start, end = match.span()
+        single = bracketed and len(re.findall(_OPEN, match.group("open"))) == 1
+        if not bracketed or (single and text[end : end + 1] == "("):
+            # Brackets that belong to the sentence, or to a Markdown link, stay.
+            start, end = match.span("name" if match.group("name") else "initials")
+        tokens.append(Token(start, end, f"[[{plain}]]", text[start:end]))
+    return tokens
+
+
 def replacement_spans(
     text: str, pairs: Iterable[tuple[str, str]]
 ) -> list[tuple[int, int, str]]:
@@ -88,6 +158,14 @@ def replacement_spans(
     One pass matters: replacing pair by pair would rewrite text inside
     placeholders that an earlier pair had just inserted.
     """
+    if isinstance(pairs, PlaceholderPairs):
+        originals = {placeholder.upper(): original for placeholder, original in pairs}
+        kinds = {placeholder_kind(placeholder) for placeholder, _ in pairs}
+        return [
+            (token.start, token.end, originals[token.placeholder])
+            for token in find_tokens(text or "", kinds)
+            if token.placeholder in originals
+        ]
     lookup: dict[str, str] = {}
     for original, replacement in pairs:
         if original:

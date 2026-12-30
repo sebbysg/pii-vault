@@ -1,0 +1,7 @@
+Subject: Leave and medical claim
+Hi «PERSON|Nadiah», could you please check the claim from «PERSON|Goh Seng Huat»? His staff ID is 40213.
+He was at Changi General Hospital from 3 to 5 March. «PERSON|Seng Huat» says finance has his UOB account «ACCOUNT|352-301-774-9» already.
+If anything is missing, call him at «PHONE|9123 4567» or his wife «PERSON|Bernice Goh» at «PHONE|+65 8123 4567».
+«PERSON|Pravin Chelliah» from payroll will be away until Monday, so please copy «EMAIL|payroll.lead@example.com».
+Regards,
+«PERSON|Shu Fen»
