@@ -1,0 +1,5 @@
+Hello Mr «PERSON|Oon»,
+The aircon at «ADDRESS|50 Bayshore Road #88-88 Singapore 469977» is leaking again. My housemate «PERSON|Chiara» already emailed your agent «PERSON|Wendy Pok» last week.
+Can someone come before Friday?
+Thanks
+«PERSON|Lachlan»

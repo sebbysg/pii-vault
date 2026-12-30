@@ -1,0 +1,5 @@
+Claim summary
+Insured: «PERSON|Prakash Velayutham», passport no. «PASSPORT|K1234567E», date of birth «DOB|07-11-1969»
+Beneficiaries: «PERSON|Revathi Prakash» (spouse), «PERSON|Dhruv» and «PERSON|Diya» (children)
+Payment to account no. «ACCOUNT|501-88812-3344»
+Assessor «PERSON|Cheng Pei Shan» visited «ADDRESS|15A Kovan Road» on 2 April. She met Mdm «PERSON|Revathi» and took photographs.

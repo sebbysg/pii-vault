@@ -1,0 +1,9 @@
+REFERRAL LETTER
+Patient: «PERSON|Letchumi d/o Arumugam»   NRIC: «NRIC|S1234567D»   DOB: «DOB|14 Aug 1953»
+Address: «ADDRESS|Blk 871 Yishun Street 81 #88-888 Singapore 760871»
+Dear Dr «PERSON|Teo»,
+Thank you for seeing Mdm «PERSON|Letchumi», a 73-year-old retired seamstress with type 2 diabetes. She lives with her son «PERSON|Arumugam Selvakumar», who can be reached at «PHONE|87654321».
+Her daughter-in-law «PERSON|Mei Xin» manages the medication.
+Yours sincerely,
+Dr «PERSON|Farhana Binte Zulkarnain»
+MCR «OTHER|M12345J»

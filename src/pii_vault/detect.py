@@ -10,7 +10,9 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
+from pii_vault.addresses import find_addresses
 from pii_vault.matching import find_forms
+from pii_vault.names import NAME_WORD, names_beside, names_in_context
 
 DATA_DIR = Path(__file__).resolve().parent / "data"
 
@@ -137,37 +139,9 @@ CREDIT_CARD_RE = re.compile(r"\b(?:\d[ \-]?){13,19}\b")
 
 IBAN_RE = re.compile(r"\b[A-Z]{2}\d{2}[A-Z0-9]{10,30}\b")
 
-STREET_TYPE = (
-    r"(?:Street|St|Road|Rd|Avenue|Ave|Drive|Dr|Lane|Ln|Crescent|Close|"
-    r"Walk|Way|Boulevard|Blvd|Place|Pl|Terrace|Lorong|Jalan|Link|Rise|Hill)"
-)
-
-ADDRESS_RE = re.compile(
-    rf"""
-    (?:
-        (?:Blk|Block)\s+\d+[A-Z]?\s+[A-Za-z0-9 .'\-]{{3,60}}?\b{STREET_TYPE}\b
-        (?:\s*,?\s*\#\d{{1,3}}\-\d{{1,4}})?
-        (?:\s*,?\s*Singapore)?
-        (?:\s+\d{{6}})?
-        |
-        \d{{1,4}}[A-Z]?\s+[A-Z][A-Za-z0-9 .'\-]{{2,40}}?\b{STREET_TYPE}\b
-        (?:\s*,?\s*\#\d{{1,3}}\-\d{{1,4}})?
-        (?:\s*,?\s*Singapore)?
-        (?:\s+\d{{6}})?
-        |
-        \#\d{{1,3}}\-\d{{1,4}}
-    )
-    """,
-    re.VERBOSE | re.IGNORECASE,
-)
-
-# A name part in ordinary or full capitals. The second form keeps "O'Brien",
-# "D'Souza", "Jean-Paul" and "McDonald" in one piece.
-NAME_WORD = r"(?:[A-Z][a-z]+(?:[A-Z][a-z]+)?|[A-Z]['’]?[A-Z]+|[A-Z]['’][A-Z][a-z]+)(?:-[A-Z][A-Za-z]+)?"
-
 HONORIFIC_RE = re.compile(
     r"\b(?:Mr|Mrs|Ms|Miss|Mdm|Madam|Dr|Prof|Sir|MR|MRS|MISS|MDM|MADAM|PROF)\.?[ \t]+"
-    rf"({NAME_WORD}(?:[ \t]+{NAME_WORD}){{0,4}})(?![A-Za-z])"
+    rf"({NAME_WORD}(?:[ \t]+{NAME_WORD}){{0,4}})(?![A-Za-zÀ-ɏḀ-ỿ])"
 )
 
 LABELED_NAME_RE = re.compile(
@@ -181,14 +155,14 @@ LABELED_NAME_RE = re.compile(
 RELATION_NAME_RE = re.compile(
     rf"\b({NAME_WORD}(?:[ \t]+{NAME_WORD}){{0,3}}[ \t]+"
     r"(?:[Bb]in|[Bb]inti|[Bb]inte|[Bb]te|BIN|BINTI|BINTE|BTE|[sdSD]/[oO]|[aA]/[lLpP])[ \t]+"
-    rf"{NAME_WORD}(?:[ \t]+{NAME_WORD}){{0,2}})(?![A-Za-z])"
+    rf"{NAME_WORD}(?:[ \t]+{NAME_WORD}){{0,2}})(?![A-Za-zÀ-ɏḀ-ỿ])"
 )
 
 # A run of capitalised words, later narrowed to the part that looks like a name.
-CAPITALISED_RUN_RE = re.compile(rf"(?<![A-Za-z]){NAME_WORD}(?:[ \t]+{NAME_WORD})*(?![A-Za-z])")
+CAPITALISED_RUN_RE = re.compile(rf"(?<![A-Za-zÀ-ɏḀ-ỿ]){NAME_WORD}(?:[ \t]+{NAME_WORD})*(?![A-Za-zÀ-ɏḀ-ỿ])")
 # The same across one line break, used only where a long line has wrapped.
 WRAPPED_RUN_RE = re.compile(
-    rf"(?<![A-Za-z]){NAME_WORD}(?:[ \t]+{NAME_WORD})*[ \t]*\r?\n[ \t]*{NAME_WORD}(?:[ \t]+{NAME_WORD})*(?![A-Za-z])"
+    rf"(?<![A-Za-zÀ-ɏḀ-ỿ]){NAME_WORD}(?:[ \t]+{NAME_WORD})*[ \t]*\r?\n[ \t]*{NAME_WORD}(?:[ \t]+{NAME_WORD})*(?![A-Za-zÀ-ɏḀ-ỿ])"
 )
 WRAPPED_LINE_LENGTH = 50
 MAX_NAME_WORDS = 5
@@ -200,6 +174,13 @@ LEAD_WORDS = HONORIFICS | {
     "but", "by", "of", "on", "at", "in", "as", "for", "with", "when", "while", "if", "after", "before", "yesterday", "today", "tomorrow",
     "regards", "sincerely", "thanks", "attention", "attn", "cc", "re", "subject", "signed", "name",
 }
+# A run of words that ends in one of these is a place or an organisation.
+PLACE_WORDS = {
+    "hospital", "polyclinic", "school", "college", "university", "polytechnic", "institute", "centre",
+    "council", "mosque", "temple", "church", "street", "road", "avenue", "drive", "mrt", "lrt", "station",
+    "airport", "foundation", "stadium", "library", "museum",
+}
+PLACE_NAMES = {"hong kong", "ang mo kio", "toa payoh", "choa chu kang", "lim chu kang"}
 # Months that are also first names count as names only in front of a surname.
 MONTH_NAMES = {"april", "may", "june", "august"}
 
@@ -213,7 +194,7 @@ CHINESE_SURNAMES = (
 CHINESE_COMPOUND = "(?:欧阳|歐陽|司徒|上官|诸葛|諸葛|司马|司馬)"
 CHINESE_NAME = rf"(?:{CHINESE_COMPOUND}[{HAN}]{{1,2}}|[{CHINESE_SURNAMES}][{HAN}]{{1,2}})"
 CHINESE_LABELLED_RE = re.compile(
-    rf"(?:姓名|名字|联系人|聯絡人|申请人|申請人|患者|病人|客户|客戶|员工|員工)[ \t]*[:：]?[ \t]*({CHINESE_NAME})"
+    rf"(?:姓名|名字|家长|家長|学生|學生|收件人|寄件人|我是|我叫|联系|聯絡|外婆|外公|爸爸|妈妈|联系人|聯絡人|申请人|申請人|患者|病人|客户|客戶|员工|員工)[ \t]*[:：]?[ \t]*({CHINESE_NAME})"
 )
 CHINESE_TITLED_RE = re.compile(
     rf"({CHINESE_NAME}|[{CHINESE_SURNAMES}])(?=先生|女士|小姐|太太|医生|醫生|老师|老師|经理|經理)"
@@ -293,13 +274,16 @@ def _name_parts(run: str) -> list[tuple[int, int]]:
         lowered = word[0].lower()
         following = words[index + 1][0].lower() if index + 1 < len(words) else ""
         month_as_name = lowered in MONTH_NAMES and following in surnames()
+        if lowered in PLACE_WORDS:
+            groups[-1] = []
+            continue
         if lowered in LEAD_WORDS or (lowered in stop_names() and not month_as_name):
             groups.append([])
             continue
         groups[-1].append(word)
     parts: list[tuple[int, int]] = []
     for group in groups:
-        if len(group) < 2:
+        if len(group) < 2 or " ".join(word.lower() for word, _, _ in group) in PLACE_NAMES:
             continue
         listed = [i for i, (word, _, _) in enumerate(group) if _in_name_lists(word)]
         if not listed:
@@ -358,8 +342,8 @@ def detect(text: str) -> list[Span]:
     for match in DOB_LABEL_RE.finditer(text):
         _add(spans, text, match.start(1), match.end(1), "DOB")
 
-    for match in ADDRESS_RE.finditer(text):
-        _add(spans, text, match.start(), match.end(), "ADDRESS")
+    for start, end in find_addresses(text):
+        _add(spans, text, start, end, "ADDRESS")
 
     for match in SG_POSTAL_RE.finditer(text):
         _add(spans, text, match.start(1), match.end(1), "POSTAL")
@@ -394,6 +378,13 @@ def detect(text: str) -> list[Span]:
             continue
         for start, end in _name_parts(match.group(0)):
             _add(spans, text, match.start() + start, match.start() + end, "PERSON")
+
+    for start, end in names_in_context(text):
+        _add(spans, text, start, end, "PERSON")
+
+    people = [(span.start, span.end) for span in resolve_overlaps(spans) if span.type == "PERSON"]
+    for start, end in names_beside(text, people):
+        _add(spans, text, start, end, "PERSON")
 
     for pattern in (CHINESE_LABELLED_RE, CHINESE_TITLED_RE, CHINESE_ALONE_RE):
         for match in pattern.finditer(text):

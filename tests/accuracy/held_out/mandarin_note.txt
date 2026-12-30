@@ -1,0 +1,4 @@
+家长：«PERSON|吴佩珊»
+学生«PERSON|郑浩然»昨天发烧，由外婆«PERSON|谢桂兰»接回家。
+请致电«PHONE|98761234»联系«PERSON|吴佩珊»，或发电邮到«EMAIL|peishan@example.com»。
+班主任：«PERSON|蔡»老师

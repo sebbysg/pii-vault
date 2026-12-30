@@ -27,7 +27,13 @@ from pii_vault.documents.attachments import (
 )
 from pii_vault.documents.base import DocumentBundle, TextChunk
 from pii_vault.mapping import RemovedPart
-from pii_vault.matching import apply_pairs, contains, without_placeholders
+from pii_vault.matching import (
+    PlaceholderPairs,
+    apply_pairs,
+    contains,
+    replacement_spans,
+    without_placeholders,
+)
 
 # Text strings in a content stream. Numbers and drawing commands sit outside
 # them, so replacing a value such as "200" cannot damage the page.
@@ -382,14 +388,14 @@ def save_pdf(writer: PdfWriter, destination: Path) -> None:
         writer.write(handle)
 
 
-def _still_present(path: Path, originals: list[str], restoring: bool) -> bool:
+def _still_present(path: Path, pairs: list[tuple[str, str]], restoring: bool) -> bool:
     reader = PdfReader(str(path))
     text = "\n".join(page.extract_text() or "" for page in reader.pages)
     text += "\n" + "\n".join(str(value) for value in (reader.metadata or {}).values() if value)
     if restoring:
-        return any(original in text for original in originals)
+        return bool(replacement_spans(text, pairs))
     text = without_placeholders(text)
-    return any(contains(text, original) for original in originals)
+    return any(contains(text, original) for original, _ in pairs if original)
 
 
 def write_pdf(
@@ -408,7 +414,7 @@ def write_pdf(
     if restoring:
         # The built-in PDF fonts have Latin letters only. A visible placeholder is
         # better than a row of question marks in place of a Chinese name.
-        page_pairs = [(old, new) for old, new in pairs if _is_latin(new)]
+        page_pairs = PlaceholderPairs((old, new) for old, new in pairs if _is_latin(new))
         if len(page_pairs) < len(pairs):
             warnings.append(
                 "Some originals use letters that this PDF cannot show, such as Chinese characters. "
@@ -455,8 +461,7 @@ def write_pdf(
     destination.parent.mkdir(parents=True, exist_ok=True)
     save_pdf(writer, destination)
 
-    originals = [original for original, _ in page_pairs if original]
-    if _still_present(destination, originals, restoring):
+    if _still_present(destination, page_pairs, restoring):
         bundle = load_pdf(source)
         lost = _rewrite_text_pdf(
             [

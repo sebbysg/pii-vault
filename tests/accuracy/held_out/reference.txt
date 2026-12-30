@@ -1,0 +1,6 @@
+To whom it may concern
+I supervised «PERSON|Oluwatobi Fashola» for three years. «PERSON|Tobi» led our migration to a new ledger and trained two juniors, «PERSON|Clarissa Yap» and «PERSON|Hafizuddin».
+You may contact me at «EMAIL|m.castellanos@example.net» or «PHONE|+1 415 555 0132».
+Yours faithfully,
+«PERSON|Mateo Castellanos»
+Head of Finance Systems

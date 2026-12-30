@@ -1,0 +1,4 @@
+[09:14] «PERSON|jun jie»: bro my new number «PHONE|8765 4321»
+[09:15] «PERSON|aisyah»: ok saved. is uncle «PERSON|raymond» coming
+[09:16] «PERSON|jun jie»: ya he said send to «ADDRESS|blk 5 toa payoh lor 7 #88-88»
+[09:18] «PERSON|aisyah»: his car plate is «OTHER|SMK 4821 Z» right

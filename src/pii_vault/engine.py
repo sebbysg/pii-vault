@@ -8,7 +8,7 @@ import tempfile
 from pathlib import Path
 
 from pii_vault.crypto import require_passphrase
-from pii_vault.detect import detect, find_value
+from pii_vault.detect import detect, find_value, surnames
 from pii_vault.documents import load_document, restore_document, write_document
 from pii_vault.documents.base import DocumentBundle
 from pii_vault.leakcheck import check_export
@@ -25,7 +25,8 @@ from pii_vault.maskmode import (
     marker_path_for,
     write_mask_marker,
 )
-from pii_vault.matching import apply_pairs
+from pii_vault.matching import apply_pairs, canonical, find_tokens
+from pii_vault.names import short_forms
 from pii_vault.review import Detection, ReviewSession, add_manual_detection
 
 MODE_PSEUDONYMISE = "pseudonymise"
@@ -100,6 +101,7 @@ def scan_file(path: str | Path) -> ReviewSession:
         if chunk.location == "identity" and chunk.text.strip():
             # Author attributes are identities even when the name detector misses them.
             add("PERSON", chunk.text.strip(), chunk.location, chunk.text.strip())
+    _add_short_names(bundle, grouped, add)
     _add_other_forms(bundle, grouped, add)
     return ReviewSession(
         source_name=Path(path).name,
@@ -108,6 +110,56 @@ def scan_file(path: str | Path) -> ReviewSession:
         warnings=bundle.warnings + bundle.unverified,
         detections=[grouped[key] for key in order],
     )
+
+
+def _add_short_names(bundle: DocumentBundle, grouped: dict, add) -> None:
+    """Find "Vikram" elsewhere once "Vikram Desai" is known."""
+    values = [value for kind, value in grouped if kind != INITIALS_TYPE]
+    names = [value for kind, value in grouped if kind == "PERSON"]
+    forms = {form for name in names for form in short_forms(name, surnames())} - set(values)
+    if not forms:
+        return
+    cover = [(value, "\n") for value in values]
+    for chunk in bundle.chunks:
+        if chunk.location == "initials":
+            continue
+        # Look only where no full name was found already.
+        rest = apply_pairs(chunk.text, cover)
+        for form in sorted(forms, key=len, reverse=True):
+            spans = find_value(rest, form, "PERSON")
+            for span in spans:
+                add("PERSON", span.value, chunk.location, span.context)
+            if spans:
+                rest = apply_pairs(rest, [(span.value, "\n") for span in spans])
+
+
+def link_names(values: list[tuple[str, str]]) -> dict[str, str]:
+    """Say which full name each short one stands for.
+
+    A short name that fits two people is left alone, because guessing would
+    mix them up.
+    """
+    names = [value for kind, value in values if kind == "PERSON"]
+    shorts = {name: {canonical(form) for form in short_forms(name, surnames())} for name in names}
+    links: dict[str, str] = {}
+    for name in names:
+        key = canonical(name)
+        full = {canonical(other): other for other in names if key in shorts[other]}
+        longest = [
+            other
+            for other in full.values()
+            if not any(canonical(other) in shorts[bigger] for bigger in full.values())
+        ]
+        if len(longest) == 1:
+            links[name] = longest[0]
+    return links
+
+
+def preview_placeholders(session: ReviewSession, permanent: bool = False) -> dict[tuple[str, str], str]:
+    """The placeholder each accepted item will get, as far as the list shows."""
+    accepted = [(item.type, item.value) for item in session.accepted_items()]
+    mapping = build_mapping(accepted, permanent=permanent, same_as=link_names(accepted))
+    return {(entry.type, entry.original): entry.placeholder for entry in mapping.entries}
 
 
 def _add_other_forms(bundle: DocumentBundle, grouped: dict, add) -> None:
@@ -176,12 +228,15 @@ def export_file(
     if not permanent and mapping_path is None:
         raise ValueError("A mapping file path is required for reversible pseudonymisation.")
     refresh_manual_counts(session, source)
-    forms = _accepted_forms(session, load_document(source))
+    bundle = load_document(source)
+    forms = _accepted_forms(session, bundle)
     mapping = build_mapping(
         forms,
         source_name=Path(source).name,
         source_sha256=sha256_file(source),
         permanent=permanent,
+        same_as=link_names(forms),
+        reserved=[token.placeholder for token in find_tokens(bundle.combined_text())],
     )
     removed_parts = [] if permanent else mapping.removed_parts
     target = Path(destination)
@@ -234,7 +289,8 @@ def restore_file(
     if not mapping_path:
         raise ValueError("A mapping file is required to restore a pseudonymised document.")
     mapping = load_mapping(mapping_path, passphrase)
-    mapping.restore_warnings = restore_document(
+    notes = mapping.placeholder_notes(load_document(source).combined_text())
+    mapping.restore_warnings = notes + restore_document(
         source,
         destination,
         mapping.reverse_pairs(),
