@@ -131,6 +131,21 @@ Install the GUI extra first: `python -m pip install -e ".[gui]"`. The window cal
 3. Export in reversible mode with a passphrase and confirmation, or tick **Permanent mask (cannot be undone)** and confirm the warning.
 4. Use the **Restore** tab with the pseudonymised document, the `.pii-map.json` mapping file, and the same passphrase.
 
+### Paste text for an AI assistant
+
+Use the **Paste text** tab when you do not need a file.
+
+1. Paste your text and choose **Scan pasted text**.
+2. Accept or reject detections, add anything that was missed, then choose **Clean text**.
+3. Read the cleaned text, copy it, and paste it into your AI assistant.
+4. Paste the answer back and choose **Restore answer**. The tool says if a placeholder was changed, is unknown, or did not come back.
+
+A person keeps the same placeholder in every text of one conversation, and a new person always gets a new number. **Start a new conversation** when you begin an unrelated chat.
+
+PII Vault writes none of this to disk. It keeps the originals in memory, so closing the window or starting a new conversation forgets them, and older answers can no longer be restored. PII Vault asks before it does that. Use a document export when you need to restore later.
+
+Your clipboard is outside PII Vault's control. If clipboard history or clipboard sync is on in Windows, it may keep the original text you copied and the restored answer.
+
 A status banner in the window states that processing is local and offline, with no network calls and no AI.
 
 ## Standalone Windows executable

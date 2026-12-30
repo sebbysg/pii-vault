@@ -258,3 +258,102 @@ def test_gui_stopped_export_dialog_defaults_to_going_back(qapp):
     assert not dialog.export_button.isDefault()
     assert "contains images" in dialog.reasons.toPlainText()
     assert dialog.reasons.accessibleName()
+
+
+def _pasted(qapp, text: str, **answers) -> tuple[MainWindow, object]:
+    window = MainWindow(confirm_forget=answers.pop("confirm_forget", lambda: True), **answers)
+    window.show()
+    window.tabs.setCurrentWidget(window.paste_tab)
+    tab = window.paste_tab
+    tab.source_edit.setPlainText(text)
+    tab.start_scan()
+    wait_idle(tab, qapp)
+    return window, tab
+
+
+def test_gui_pasted_text_is_cleaned_copied_and_restored(qapp):
+    window, tab = _pasted(qapp, "Hi Tan Wei Ming,\nCall me at 9123 4567 about Bluebird.\n")
+    assert tab.table.rowCount() == 2
+    tab.missed_edit.setText("Bluebird")
+    tab.add_missed()
+    assert "1 time" in tab.review_status.text()
+    tab.clean_button.click()
+    cleaned = tab.cleaned_edit.toPlainText()
+    assert cleaned == "Hi [[PERSON_1]],\nCall me at [[PHONE_1]] about [[CUSTOM_1]].\n"
+    tab.copy_cleaned_button.click()
+    assert QApplication.clipboard().text() == cleaned
+    tab.answer_edit.setPlainText("Dear [PERSON_1], I will call [[PHONE_1]].")
+    tab.restore_button.click()
+    assert tab.restored_edit.toPlainText() == "Dear Tan Wei Ming, I will call 9123 4567."
+    assert "1 of 3" in tab.restore_status.text()
+    tab.copy_restored_button.click()
+    assert "Tan Wei Ming" in QApplication.clipboard().text()
+    window.close()
+
+
+def test_gui_pasted_text_must_be_scanned_again_after_an_edit(qapp):
+    window, tab = _pasted(qapp, "Name: Tan Wei Ming\n")
+    tab.clean_button.click()
+    assert tab.copy_cleaned_button.isEnabled()
+    tab.source_edit.appendPlainText("Name: Bernice Goh")
+    assert tab.session is None and tab.table.rowCount() == 0
+    assert tab.cleaned_edit.toPlainText() == ""
+    assert not tab.clean_button.isEnabled() and not tab.copy_cleaned_button.isEnabled()
+    tab.start_scan()
+    wait_idle(tab, qapp)
+    tab.clean_button.click()
+    cleaned = tab.cleaned_edit.toPlainText()
+    assert "Name: [[PERSON_1]]" in cleaned and "Name: [[PERSON_2]]" in cleaned
+    window.close()
+
+
+def test_gui_changing_a_tick_clears_the_cleaned_text(qapp):
+    window, tab = _pasted(qapp, "Name: Tan Wei Ming\n")
+    tab.clean_button.click()
+    assert tab.cleaned_edit.toPlainText()
+    tab.table.item(0, COL_ACCEPT).setCheckState(Qt.CheckState.Unchecked)
+    assert tab.cleaned_edit.toPlainText() == ""
+    assert tab.table.item(0, COL_PLACEHOLDER).text() == "—"
+    tab.clean_button.click()
+    assert tab.cleaned_edit.toPlainText() == "Name: Tan Wei Ming\n"
+    window.close()
+
+
+def test_gui_pasted_text_stops_when_a_name_survives(qapp):
+    asked: list = []
+    window, tab = _pasted(
+        qapp, "Name: Tan Wei Ming\nFile: TanWeiMing.pdf\n",
+        confirm_blocked=lambda reasons: bool(asked.append(reasons)),
+    )
+    tab.clean_button.click()
+    assert len(asked) == 1
+    assert tab.cleaned_edit.toPlainText() == ""
+    assert "Stopped" in tab.review_status.text()
+    window.close()
+
+
+def test_gui_asks_before_it_forgets_a_conversation(qapp):
+    answers = [False, False, True, True]
+    window, tab = _pasted(qapp, "Name: Tan Wei Ming\n", confirm_forget=lambda: answers.pop(0))
+    tab.clean_button.click()
+    tab.start_new()
+    assert tab.conversation.has_entries and tab.source_edit.toPlainText()
+    assert not window.close()
+    tab.start_new()
+    assert not tab.conversation.has_entries
+    assert tab.source_edit.toPlainText() == "" and not tab.restore_button.isEnabled()
+    # Nothing is left to forget, so closing does not ask.
+    assert window.close()
+    assert answers == [True]
+
+
+def test_gui_paste_fields_have_names_for_a_screen_reader(qapp):
+    window = MainWindow()
+    tab = window.paste_tab
+    for widget in (
+        tab.source_edit, tab.cleaned_edit, tab.answer_edit, tab.restored_edit,
+        tab.missed_edit, tab.missed_type, tab.table, window.table,
+    ):
+        assert widget.accessibleName()
+    assert tab.source_edit.tabChangesFocus()
+    window.close()
