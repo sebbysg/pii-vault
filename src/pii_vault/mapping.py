@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -80,26 +81,37 @@ class MappingFile:
     def reverse_pairs(self) -> PlaceholderPairs:
         return PlaceholderPairs((entry.placeholder, entry.original) for entry in self.entries)
 
-    def placeholder_notes(self, text: str) -> list[str]:
-        """Say what a person should know about the placeholders in a document."""
+    def placeholder_notes(
+        self,
+        text: str,
+        *,
+        expected: Iterable[str] | None = None,
+        missing_from: str = "the mapping file does not have them",
+    ) -> list[str]:
+        """Say what a person should know about the placeholders in a text.
+
+        ``expected`` lists the placeholders that should come back. The default
+        is all of them.
+        """
         known = {entry.placeholder.upper(): entry.placeholder for entry in self.entries}
         kinds = {placeholder_kind(placeholder) for placeholder in known}
         tokens = find_tokens(text, kinds)
         changed = [t for t in tokens if t.placeholder in known and t.text != known[t.placeholder]]
         unknown = sorted({t.placeholder for t in tokens if t.placeholder not in known})
-        absent = sorted(set(known) - {t.placeholder for t in tokens})
+        wanted = set(known) if expected is None else {item.upper() for item in expected}
+        absent = wanted - {t.placeholder for t in tokens}
         notes: list[str] = []
         if changed:
             notes.append(f"Recognised {len(changed)} placeholder(s) that had been changed, and restored them.")
         if unknown:
             notes.append(
-                "Left these placeholders as they are, because the mapping file does not have them: "
+                f"Left these placeholders as they are, because {missing_from}: "
                 + ", ".join(unknown[:10])
                 + (f" and {len(unknown) - 10} more." if len(unknown) > 10 else ".")
             )
         if absent:
             notes.append(
-                f"{len(absent)} of {len(known)} placeholders do not appear in this document. "
+                f"{len(absent)} of {len(wanted)} placeholders do not appear in this text. "
                 "That is normal if the text was shortened. If not, look for names that were reworded."
             )
         return notes
@@ -143,6 +155,12 @@ def _is_taken(placeholder: str, taken: set[tuple[str, ...]]) -> bool:
     return any(item[: len(parts)] == parts for item in taken)
 
 
+def _number_of(placeholder: str) -> tuple[int, int]:
+    """``[[PERSON_4_2]]`` is number 4, second written form."""
+    match = re.search(r"(\d+)(?:_(\d+))?\]\]$", placeholder)
+    return int(match.group(1)), int(match.group(2) or 1)
+
+
 def build_mapping(
     accepted: Iterable[tuple[str, str]],
     *,
@@ -151,12 +169,14 @@ def build_mapping(
     permanent: bool = False,
     same_as: dict[str, str] | None = None,
     reserved: Iterable[str] = (),
+    known: Iterable[MappingEntry] = (),
 ) -> MappingFile:
     """Build a consistent mapping from (type, original value) pairs.
 
     ``same_as`` says which full value a short one stands for, so "Vikram" and
     "Vikram Desai" share a number. ``reserved`` lists placeholders that the
-    document already contains, whose numbers must not be used again.
+    document already contains, whose numbers must not be used again. ``known``
+    lists entries from earlier texts, which keep their placeholders.
     """
     same_as = same_as or {}
     taken = {tuple(item.strip("[]").upper().split("_")) for item in reserved}
@@ -167,22 +187,38 @@ def build_mapping(
     )
     seen: set[tuple[bool, str]] = set()
     counters: dict[str, int] = {}
-    forms: dict[tuple[str, str], tuple[int, int]] = {}
+    # One number can have several keys: "Vikram" first, "Vikram Desai" later.
+    numbers: dict[tuple[str, str], int] = {}
+    last_form: dict[tuple[str, int], int] = {}
+
+    def keys_for(pii_type: str, original: str) -> list[tuple[str, str]]:
+        if pii_type == INITIALS_TYPE:
+            return [(pii_type, original)]
+        return [(pii_type, canonical(same_as.get(original, original))), (pii_type, canonical(original))]
+
+    known = list(known)
+    for entry in known:
+        index, form = _number_of(entry.placeholder)
+        mapping.entries.append(entry)
+        seen.add((entry.type == INITIALS_TYPE, entry.original))
+        counters[entry.type] = max(counters.get(entry.type, 0), index)
+        last_form[entry.type, index] = max(last_form.get((entry.type, index), 0), form)
+        numbers.setdefault((entry.type, canonical(entry.original)), index)
+    for entry in known:
+        numbers.setdefault(keys_for(entry.type, entry.original)[0], _number_of(entry.placeholder)[0])
     for pii_type, original in accepted:
         seen_key = (pii_type == INITIALS_TYPE, original)
         if seen_key in seen or not original:
             continue
         seen.add(seen_key)
-        full = same_as.get(original, original)
-        key = (pii_type, original if pii_type == INITIALS_TYPE else canonical(full))
-        if key in forms:
-            index, form = forms[key][0], forms[key][1] + 1
-        else:
+        key = keys_for(pii_type, original)[0]
+        index = numbers.get(key, 0)
+        if not index:
             counters[pii_type] = counters.get(pii_type, 0) + 1
             while _is_taken(placeholder_for(pii_type, counters[pii_type], permanent=permanent), taken):
                 counters[pii_type] += 1
-            index, form = counters[pii_type], 1
-        forms[key] = (index, form)
+            index = numbers[key] = counters[pii_type]
+        form = last_form[pii_type, index] = last_form.get((pii_type, index), 0) + 1
         placeholder = placeholder_for(pii_type, index, form=form, permanent=permanent)
         mapping.entries.append(
             MappingEntry(placeholder=placeholder, original=original, type=pii_type)
