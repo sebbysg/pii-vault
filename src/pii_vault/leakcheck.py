@@ -188,6 +188,11 @@ def check_export(
     )
 
 
+def check_text(text: str, accepted_values: list[str], kept: list[str] | None = None) -> LeakReport:
+    """The same check for text that was never in a file."""
+    return LeakReport(remaining=_count_remaining(_Contents(words=[text]), accepted_values, kept or []))
+
+
 def residual_accepted_count(path: str | Path, accepted_values: list[str]) -> int:
     return check_export(path, accepted_values).remaining
 

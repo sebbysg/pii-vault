@@ -6,6 +6,7 @@ import hashlib
 import shutil
 import tempfile
 from pathlib import Path
+from typing import Iterable
 
 from pii_vault.crypto import require_passphrase
 from pii_vault.detect import detect, find_value, surnames
@@ -14,6 +15,7 @@ from pii_vault.documents.base import DocumentBundle
 from pii_vault.leakcheck import check_export
 from pii_vault.mapping import (
     INITIALS_TYPE,
+    MappingEntry,
     MappingFile,
     build_mapping,
     load_mapping,
@@ -83,7 +85,10 @@ def _add_detection(
 
 
 def scan_file(path: str | Path) -> ReviewSession:
-    bundle = load_document(path)
+    return scan_bundle(load_document(path))
+
+
+def scan_bundle(bundle: DocumentBundle) -> ReviewSession:
     grouped: dict[tuple[str, str], Detection] = {}
     order: list[tuple[str, str]] = []
 
@@ -104,8 +109,8 @@ def scan_file(path: str | Path) -> ReviewSession:
     _add_short_names(bundle, grouped, add)
     _add_other_forms(bundle, grouped, add)
     return ReviewSession(
-        source_name=Path(path).name,
-        source_path=str(Path(path).resolve()),
+        source_name=bundle.path.name,
+        source_path=str(bundle.path.resolve()),
         format=bundle.format,
         warnings=bundle.warnings + bundle.unverified,
         detections=[grouped[key] for key in order],
@@ -155,10 +160,19 @@ def link_names(values: list[tuple[str, str]]) -> dict[str, str]:
     return links
 
 
-def preview_placeholders(session: ReviewSession, permanent: bool = False) -> dict[tuple[str, str], str]:
+def preview_placeholders(
+    session: ReviewSession,
+    permanent: bool = False,
+    known: Iterable[MappingEntry] = (),
+    reserved: Iterable[str] = (),
+) -> dict[tuple[str, str], str]:
     """The placeholder each accepted item will get, as far as the list shows."""
     accepted = [(item.type, item.value) for item in session.accepted_items()]
-    mapping = build_mapping(accepted, permanent=permanent, same_as=link_names(accepted))
+    known = list(known)
+    links = link_names([(entry.type, entry.original) for entry in known] + accepted)
+    mapping = build_mapping(
+        accepted, permanent=permanent, same_as=links, known=known, reserved=reserved
+    )
     return {(entry.type, entry.original): entry.placeholder for entry in mapping.entries}
 
 
@@ -177,7 +191,10 @@ def _add_other_forms(bundle: DocumentBundle, grouped: dict, add) -> None:
 
 
 def refresh_manual_counts(session: ReviewSession, path: str | Path) -> None:
-    bundle = load_document(path)
+    count_manual_items(session, load_document(path))
+
+
+def count_manual_items(session: ReviewSession, bundle: DocumentBundle) -> None:
     for item in session.detections:
         if item.source != "manual":
             continue
@@ -191,7 +208,7 @@ def refresh_manual_counts(session: ReviewSession, path: str | Path) -> None:
         item.locations = ["manual", *found_in]
 
 
-def _accepted_forms(session: ReviewSession, bundle: DocumentBundle) -> list[tuple[str, str]]:
+def accepted_forms(session: ReviewSession, bundle: DocumentBundle) -> list[tuple[str, str]]:
     """Accepted values plus their other written forms, except rejected ones."""
     accepted = [(item.type, item.value) for item in session.accepted_items()]
     known = {value for _, value in accepted}
@@ -229,7 +246,7 @@ def export_file(
         raise ValueError("A mapping file path is required for reversible pseudonymisation.")
     refresh_manual_counts(session, source)
     bundle = load_document(source)
-    forms = _accepted_forms(session, bundle)
+    forms = accepted_forms(session, bundle)
     mapping = build_mapping(
         forms,
         source_name=Path(source).name,

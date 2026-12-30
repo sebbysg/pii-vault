@@ -5,9 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtCore import QMimeData, QObject, Qt, QThread, Signal
-from PySide6.QtGui import QDragEnterEvent, QDropEvent
+from PySide6.QtGui import QCloseEvent, QDragEnterEvent, QDropEvent
 from PySide6.QtWidgets import (
-    QAbstractItemView,
     QCheckBox,
     QComboBox,
     QDialog,
@@ -16,7 +15,6 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QGroupBox,
     QHBoxLayout,
-    QHeaderView,
     QLabel,
     QLineEdit,
     QMainWindow,
@@ -24,8 +22,6 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QScrollArea,
-    QTableWidget,
-    QTableWidgetItem,
     QTabWidget,
     QVBoxLayout,
     QWidget,
@@ -38,18 +34,20 @@ from pii_vault.gui.paths import (
     default_restore_path,
     is_supported_document,
 )
+from pii_vault.gui.paste import PasteTab
+from pii_vault.gui.review_table import (  # noqa: F401 - the tests read the columns here
+    COL_ACCEPT,
+    COL_PLACEHOLDER,
+    COL_VALUE,
+    PII_TYPES,
+    ReviewTable,
+)
 from pii_vault.gui.workers import ExportWorker, RestoreWorker, ScanWorker
 from pii_vault.maskmode import is_permanently_masked
 from pii_vault.review import ReviewSession
 
 DOCUMENT_FILTER = "Documents (*.docx *.pdf *.txt);;All files (*)"
 MAPPING_FILTER = "Mapping files (*.json);;All files (*)"
-PII_TYPES = ["CUSTOM", "PERSON", "EMAIL", "PHONE", "NRIC", "ADDRESS", "POSTAL", "DOB", "ACCOUNT"]
-COL_ACCEPT = 0
-COL_TYPE = 1
-COL_VALUE = 2
-COL_PLACEHOLDER = 3
-COL_LOCATION = 4
 
 
 def _first_dropped_path(mime: QMimeData) -> Path | None:
@@ -98,13 +96,19 @@ class PermanentMaskDialog(QDialog):
 class ExportBlockedDialog(QDialog):
     """Ask a person to decide when personal data may remain in the export."""
 
-    def __init__(self, reasons: list[str], parent: QWidget | None = None) -> None:
+    def __init__(
+        self, reasons: list[str], parent: QWidget | None = None, pasted: bool = False
+    ) -> None:
         super().__init__(parent)
         self.setObjectName("exportBlockedDialog")
-        self.setWindowTitle("Export stopped: personal data may remain")
+        self.setWindowTitle("Stopped: personal data may remain")
         self.setModal(True)
         layout = QVBoxLayout(self)
-        title = QLabel("Export stopped. No file was written, because personal data may remain.")
+        title = QLabel(
+            "The text was not cleaned fully, so personal data may remain."
+            if pasted
+            else "Export stopped. No file was written, because personal data may remain."
+        )
         title.setWordWrap(True)
         title.setStyleSheet("font-weight: 700; font-size: 15px;")
         self.reasons = QPlainTextEdit("\n".join(f"{n}. {text}" for n, text in enumerate(reasons, 1)))
@@ -112,7 +116,11 @@ class ExportBlockedDialog(QDialog):
         self.reasons.setAccessibleName("What to check before exporting")
         self.reasons.setReadOnly(True)
         self.reasons.setTabChangesFocus(True)
-        body = QLabel("Check the document for these points. Export only if you are satisfied.")
+        body = QLabel(
+            "You can go back and add the missing form as a missed item."
+            if pasted
+            else "Check the document for these points. Export only if you are satisfied."
+        )
         body.setWordWrap(True)
         row = QHBoxLayout()
         row.addStretch(1)
@@ -120,7 +128,7 @@ class ExportBlockedDialog(QDialog):
         self.back_button.setObjectName("secondaryButton")
         self.back_button.setDefault(True)
         self.back_button.clicked.connect(self.reject)
-        self.export_button = QPushButton("Export anyway")
+        self.export_button = QPushButton("Show the text anyway" if pasted else "Export anyway")
         self.export_button.setObjectName("warnButton")
         self.export_button.setAutoDefault(False)
         self.export_button.clicked.connect(self.accept)
@@ -189,7 +197,7 @@ class DropArea(QFrame):
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, confirm_permanent=None, confirm_blocked=None) -> None:
+    def __init__(self, confirm_permanent=None, confirm_blocked=None, confirm_forget=None) -> None:
         super().__init__()
         self.setWindowTitle("PII Vault")
         self.resize(1120, 820)
@@ -234,7 +242,16 @@ class MainWindow(QMainWindow):
         self.tabs.setObjectName("mainTabs")
         self.tabs.addTab(self._build_scan_tab(), "Scan & Review")
         self.tabs.addTab(self._build_restore_tab(), "Restore")
+        self.paste_tab = PasteTab(self.confirm_blocked_text, confirm_forget)
+        self.paste_tab.busyChanged.connect(self.progress.setVisible)
+        self.tabs.addTab(self.paste_tab, "Paste text")
         layout.addWidget(self.tabs, 1)
+
+    def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802
+        if self.paste_tab.confirm_forget():
+            event.accept()
+        else:
+            event.ignore()
 
     def _build_status_banner(self) -> QFrame:
         banner = QFrame()
@@ -316,24 +333,9 @@ class MainWindow(QMainWindow):
         select_row.addStretch(1)
         review_layout.addLayout(select_row)
 
-        self.table = QTableWidget(0, 5)
+        self.table = ReviewTable(self._placeholder_map)
         self.table.setObjectName("reviewTable")
-        self.table.setHorizontalHeaderLabels(
-            ["Accept", "Type", "Original value", "Placeholder", "Location / context"]
-        )
-        self.table.verticalHeader().setVisible(False)
-        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.table.setAlternatingRowColors(True)
-        header = self.table.horizontalHeader()
-        header.setSectionResizeMode(COL_ACCEPT, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(COL_TYPE, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(COL_VALUE, QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(COL_PLACEHOLDER, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(COL_LOCATION, QHeaderView.ResizeMode.Stretch)
-        self.table.setMinimumHeight(240)
-        self.table.setWordWrap(True)
-        self.table.itemChanged.connect(self._on_table_item_changed)
+        self.table.setAccessibleName("Detections in the document")
         review_layout.addWidget(self.table)
 
         add_row = QHBoxLayout()
@@ -531,7 +533,7 @@ class MainWindow(QMainWindow):
             self.scan_status.setText("Use a .docx, .pdf, or .txt file.")
             return
         self.session = None
-        self.table.setRowCount(0)
+        self.table.show_session(None)
         self.scan_warnings.clear()
         self.scan_warnings.setVisible(False)
         self.export_summary.clear()
@@ -543,7 +545,7 @@ class MainWindow(QMainWindow):
 
     def _on_scan_finished(self, session: ReviewSession) -> None:
         self.session = session
-        self._populate_table()
+        self.table.show_session(self.session)
         self._show_scan_warnings(session.warnings)
         count = len(session.detections)
         self.scan_status.setText(f"Found {count} unique item(s) in {session.source_name}.")
@@ -570,72 +572,8 @@ class MainWindow(QMainWindow):
             return {}
         return preview_placeholders(self.session, self.permanent_check.isChecked())
 
-    def _populate_table(self) -> None:
-        self.table.blockSignals(True)
-        self.table.setRowCount(0)
-        if self.session is None:
-            self.table.blockSignals(False)
-            return
-        placeholders = self._placeholder_map()
-        for item in self.session.detections:
-            row = self.table.rowCount()
-            self.table.insertRow(row)
-            accept = QTableWidgetItem()
-            accept.setFlags(
-                Qt.ItemFlag.ItemIsEnabled
-                | Qt.ItemFlag.ItemIsUserCheckable
-                | Qt.ItemFlag.ItemIsSelectable
-            )
-            accept.setCheckState(
-                Qt.CheckState.Checked if item.accepted else Qt.CheckState.Unchecked
-            )
-            accept.setData(Qt.ItemDataRole.UserRole, item.id)
-            type_item = QTableWidgetItem(item.type)
-            value_item = QTableWidgetItem(item.value)
-            placeholder = placeholders.get((item.type, item.value), "—") if item.accepted else "—"
-            placeholder_item = QTableWidgetItem(placeholder)
-            location = ", ".join(item.locations)
-            context = item.contexts[0] if item.contexts else ""
-            location_text = location if not context else f"{location} — {context}" if location else context
-            location_item = QTableWidgetItem(location_text)
-            for cell in (type_item, value_item, placeholder_item, location_item):
-                cell.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
-            self.table.setItem(row, COL_ACCEPT, accept)
-            self.table.setItem(row, COL_TYPE, type_item)
-            self.table.setItem(row, COL_VALUE, value_item)
-            self.table.setItem(row, COL_PLACEHOLDER, placeholder_item)
-            self.table.setItem(row, COL_LOCATION, location_item)
-        self.table.blockSignals(False)
-
-    def _refresh_placeholders(self) -> None:
-        if self.session is None:
-            return
-        placeholders = self._placeholder_map()
-        self.table.blockSignals(True)
-        for row, item in enumerate(self.session.detections):
-            placeholder = placeholders.get((item.type, item.value), "—") if item.accepted else "—"
-            cell = self.table.item(row, COL_PLACEHOLDER)
-            if cell is not None:
-                cell.setText(placeholder)
-        self.table.blockSignals(False)
-
-    def _on_table_item_changed(self, cell: QTableWidgetItem) -> None:
-        if self.session is None or cell.column() != COL_ACCEPT:
-            return
-        detection_id = cell.data(Qt.ItemDataRole.UserRole)
-        accepted = cell.checkState() == Qt.CheckState.Checked
-        for item in self.session.detections:
-            if item.id == detection_id:
-                item.accepted = accepted
-                break
-        self._refresh_placeholders()
-
     def set_all_accepted(self, accepted: bool) -> None:
-        if self.session is None:
-            return
-        for item in self.session.detections:
-            item.accepted = accepted
-        self._populate_table()
+        self.table.set_all_accepted(accepted)
 
     def add_custom_term(self) -> None:
         if self.session is None or self.source_path is None:
@@ -652,7 +590,7 @@ class MainWindow(QMainWindow):
             self.scan_status.setText(str(exc))
             return
         self.custom_value.clear()
-        self._populate_table()
+        self.table.show_session(self.session)
         self.scan_status.setText(f"Added custom term. {len(self.session.detections)} item(s) in review.")
 
     def _on_permanent_toggled(self, checked: bool) -> None:
@@ -664,7 +602,7 @@ class MainWindow(QMainWindow):
             self.passphrase_edit.clear()
             self.confirm_edit.clear()
         self._refresh_default_export_paths()
-        self._refresh_placeholders()
+        self.table.refresh_placeholders()
 
     def _refresh_default_export_paths(self) -> None:
         if self.source_path is None:
@@ -708,7 +646,7 @@ class MainWindow(QMainWindow):
         if self.session is None or self.source_path is None:
             self._show_export_summary("Scan and review a document before exporting.", ok=False)
             return
-        self._sync_accepted_from_table()
+        self.table.sync_accepted()
         permanent = self.permanent_check.isChecked()
         destination_text = self.output_edit.text().strip()
         if not destination_text:
@@ -765,6 +703,11 @@ class MainWindow(QMainWindow):
             return bool(self._confirm_blocked(reasons))
         return ExportBlockedDialog(reasons, self).exec() == QDialog.DialogCode.Accepted
 
+    def confirm_blocked_text(self, reasons: list[str]) -> bool:
+        if self._confirm_blocked is not None:
+            return bool(self._confirm_blocked(reasons))
+        return ExportBlockedDialog(reasons, self, pasted=True).exec() == QDialog.DialogCode.Accepted
+
     def _decide_blocked_export(self) -> None:
         reasons, self._blocked_reasons = self._blocked_reasons, None
         if self.confirm_blocked_export(reasons):
@@ -778,19 +721,6 @@ class MainWindow(QMainWindow):
         )
         self.scan_status.setText("Export stopped.")
         self._set_busy(False)
-
-    def _sync_accepted_from_table(self) -> None:
-        if self.session is None:
-            return
-        by_id = {item.id: item for item in self.session.detections}
-        for row in range(self.table.rowCount()):
-            cell = self.table.item(row, COL_ACCEPT)
-            if cell is None:
-                continue
-            detection_id = cell.data(Qt.ItemDataRole.UserRole)
-            item = by_id.get(detection_id)
-            if item is not None:
-                item.accepted = cell.checkState() == Qt.CheckState.Checked
 
     def _on_export_finished(self, destination: Path, mapping_path: Path | None, mapping) -> None:
         self._pending_export = None
