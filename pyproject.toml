@@ -9,16 +9,16 @@ description = "Offline pseudonymisation for .docx, .pdf, and .txt documents"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
-  "python-docx>=1.1.0",
-  "lxml>=4.9",
-  "pypdf>=5.0.0",
-  "fpdf2>=2.7.0",
-  "cryptography>=42",
+  "python-docx==1.2.0",
+  "lxml==6.2.1",
+  "pypdf==7.4.2",
+  "fpdf2==2.9.1",
+  "cryptography==51.0.1",
 ]
 
 [project.optional-dependencies]
-gui = ["PySide6-Essentials>=6.6"]
-dev = ["pytest>=8.0"]
+gui = ["PySide6-Essentials==6.12.1"]
+dev = ["pytest==9.2.0"]
 
 [project.scripts]
 pii-vault = "pii_vault.cli:main"
